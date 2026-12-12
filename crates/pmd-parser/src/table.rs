@@ -395,6 +395,12 @@ struct At<'s> {
     above: Range<usize>,
 }
 
+/// The formula of a row, and the columns that its `for` names.
+struct OfRow {
+    formula: Formula,
+    targets: Vec<usize>,
+}
+
 impl Source for At<'_> {
     fn column(&self, column: usize) -> Input {
         self.inputs[self.row * self.width + column]
@@ -415,14 +421,54 @@ impl Source for At<'_> {
 }
 
 impl Table<'_> {
+    /// The columns that the `for` of a row names: number columns, each once,
+    /// in which the row has a cell of its own.
+    fn targets(
+        &self,
+        row: &TableRow,
+        text: &str,
+        columns: &HashMap<&str, (usize, bool)>,
+    ) -> Result<Vec<usize>, String> {
+        let mut targets = Vec::new();
+        for name in text.split(' ') {
+            let column = match columns.get(name) {
+                Some((column, true)) => *column,
+                Some((_, false)) => {
+                    return Err(format!(
+                        "`for` names `{name}`, which is not a number column"
+                    ));
+                }
+                None if name.is_empty() => {
+                    return Err(
+                        "`for` holds the names of columns, with one space between two".to_string(),
+                    );
+                }
+                None => return Err(format!("`for` names `{name}`, and no column has that name")),
+            };
+            if targets.contains(&column) {
+                return Err(format!("`for` names `{name}` twice"));
+            }
+            if row.cells.get(column).is_none_or(|cell| cell.join.is_some()) {
+                return Err(format!(
+                    "`for` names `{name}`, where the row has no cell of its own"
+                ));
+            }
+            targets.push(column);
+        }
+        Ok(targets)
+    }
+
     /// Section 3.5: every cell that a formula is about holds what the
     /// formula gives. Formulas read the numbers as the cells hold them, so
     /// each cell is checked on its own, in one pass.
     fn check_formulas(&self, errors: &mut Vec<Error>, fixes: &mut Vec<Fix>) {
         let width = self.align.len();
         for row in self.head {
-            if pair(row, "name").is_some() || pair(row, "is").is_some() {
-                let message = "a header row has no `name` and no `is`";
+            if ["name", "is", "for"]
+                .iter()
+                .any(|key| pair(row, key).is_some())
+            {
+                let message = "a header row has no `name`, no `is` and no `for`";
                 errors.push(Error::new(row.line, "bad-table", message));
             }
         }
@@ -455,7 +501,10 @@ impl Table<'_> {
         }
 
         let of_columns = self.columns.iter().any(|column| column.formula.is_some());
-        let of_rows = self.rows.iter().any(|row| pair(row, "is").is_some());
+        let of_rows = self
+            .rows
+            .iter()
+            .any(|row| pair(row, "is").is_some() || pair(row, "for").is_some());
         if !of_columns && !of_rows {
             return;
         }
@@ -481,16 +530,28 @@ impl Table<'_> {
             });
         }
         // A row whose formula cannot be read is still a row with a formula.
-        let mut by_row: Vec<Option<Option<Formula>>> = Vec::with_capacity(self.rows.len());
+        let mut by_row: Vec<Option<Option<OfRow>>> = Vec::with_capacity(self.rows.len());
         for row in self.rows {
-            let formula = pair(row, "is").map(|text| {
-                if self.columns.is_empty() {
-                    let message = "a formula needs the `column` lines of its table";
-                    return Err(Error::new(row.line, "bad-formula", message));
+            let (is, targets) = (pair(row, "is"), pair(row, "for"));
+            if is.is_none() && targets.is_none() {
+                by_row.push(None);
+                continue;
+            }
+            let bad = |message: String| Error::new(row.line, "bad-formula", message);
+            let formula = match (is, targets) {
+                _ if self.columns.is_empty() => {
+                    Err(bad("a formula needs the `column` lines of its table".into()))
                 }
-                read(text, true, row.line)
-            });
-            by_row.push(formula.map(|formula| formula.map_err(|error| errors.push(error)).ok()));
+                (Some(_), None) => Err(bad(
+                    "a row's formula needs a `for` that names the columns it is about".into(),
+                )),
+                (None, _) => Err(bad("a row with a `for` needs a formula in `is`".into())),
+                (Some(text), Some(targets)) => read(text, true, row.line).and_then(|formula| {
+                    let targets = self.targets(row, targets, &columns).map_err(bad)?;
+                    Ok(OfRow { formula, targets })
+                }),
+            };
+            by_row.push(Some(formula.map_err(|error| errors.push(error)).ok()));
         }
 
         // What a formula reads from each cell.
@@ -565,13 +626,15 @@ impl Table<'_> {
                 }
             };
             match &by_row[index] {
-                // A row's formula is about the numbers the row holds.
+                // A row's formula is about its cells in the columns that its
+                // `for` names, whether they hold a number or nothing.
                 Some(formula) => {
-                    if let Some(formula) = formula {
-                        for (column, decimals) in decimals.iter().enumerate() {
-                            let filled = matches!(inputs[index * width + column], Input::Number(_));
-                            if let (Some(decimals), true) = (decimals, filled) {
-                                compare(formula, column, *decimals);
+                    if let Some(OfRow { formula, targets }) = formula {
+                        for &column in targets {
+                            // A cell that cannot be read is reported as itself.
+                            let unreadable = inputs[index * width + column] == Input::Unreadable;
+                            if let (Some(decimals), false) = (decimals[column], unreadable) {
+                                compare(formula, column, decimals);
                             }
                         }
                     }
@@ -626,9 +689,9 @@ mod tests {
 |--|--|--|--|
 | Paper | 12 | 4.50 | 54.00 |
 | Toner | 20 | 61.90 | 1238.00 |
-| Subtotal | | | 1292.00 | {name=subtotal is=\"sum(above)\"}
-| VAT 22% | | | 284.24 | {name=vat is=\"round(subtotal * 0.22, 2)\"}
-| Total | | | 1576.24 | {is=\"subtotal + vat\"}
+| Subtotal | | | 1292.00 | {name=subtotal for=net is=\"sum(above)\"}
+| VAT 22% | | | 284.24 | {name=vat for=net is=\"round(subtotal * 0.22, 2)\"}
+| Total | | | 1576.24 | {for=net is=\"subtotal + vat\"}
 :::";
 
     /// What each cell of the table in `rows` covers, as columns then rows:
@@ -721,12 +784,17 @@ mod tests {
             :: column {name=net type=number decimals=2 is=\"qty * price\"}\n\n\
             | Item | Qty | Price | Net |\n|--|--|--|--|\n| Paper | 12 | 4.50 | 54.00 |\n\
             | Free sample | 1 | 2.00 | ^ |\n\
-            | Total | < | < | 54.00 | {name=total is=\"sum(above)\"}\n:::";
+            | Total | < | < | 54.00 | {name=total for=net is=\"sum(above)\"}\n:::";
         assert_eq!(errors(table), []);
         // A formula that reads such a place has no value.
         let found = errors(&table.replace("sum(above)", "sum(above) + qty@total"));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].2.contains("gives nothing"), "{found:?}");
+        // And a formula is not about one.
+        let found = errors(&table.replace("for=net", "for=\"qty net\""));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1), ("bad-formula", 14));
+        assert!(found[0].2.contains("no cell of its own"), "{found:?}");
     }
 
     #[test]
@@ -828,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_with_a_formula_is_checked_in_each_number_it_holds() {
+    fn a_row_with_a_formula_is_checked_in_the_columns_it_names() {
         let body = "\
 ::: table
 :: column {name=region}
@@ -841,8 +909,8 @@ mod tests {
 |--|--|--|--|--|
 | North | 120 | 135 | 12.5 | 58.4 |
 | South | 80 | 96 | 20.0 | 41.6 |
-| All | 200 | 231 | | 100.0 | {name=all is=\"sum(above)\"}
-| Mean | 100 | 115.5 | | | {is=\"all / 2\"}
+| All | 200 | 231 | | 100.0 | {name=all for=\"y2025 y2026 share\" is=\"sum(above)\"}
+| Mean | 100 | 115.5 | | | {for=\"y2025 y2026\" is=\"all / 2\"}
 :::";
         // The last row has a number that is not whole, in a column of whole numbers.
         assert_eq!(codes(body), [("bad-cell", 16)]);
@@ -851,13 +919,36 @@ mod tests {
         // 231 / 2 is 115.5, which goes up.
         assert_eq!(codes(&body.replace("116", "115")), [("wrong-value", 16)]);
         assert_eq!(codes(&body.replace("| 231 |", "| 230 |")).len(), 4);
-        // The row's formula is about the cells it fills: a sum of changes
-        // would have to be 32.5.
+        // The row's formula is not about the change, which `for` leaves
+        // out, and the column's formula is not about a row with its own.
+        assert_eq!(codes(&body.replace("| 231 | |", "| 231 | 16.3 |")), []);
+        // Named, the cell must hold the sum of the changes, which is 32.5.
+        let named = body.replace("y2026 share", "y2026 change share");
+        assert_eq!(codes(&named), [("wrong-value", 15)]);
         assert_eq!(
-            codes(&body.replace("| 231 | |", "| 231 | 16.3 |")),
+            codes(&named.replace("| 231 | |", "| 231 | 16.3 |")),
             [("wrong-value", 15)]
         );
-        assert_eq!(codes(&body.replace("| 231 | |", "| 231 | 32.5 |")), []);
+        assert_eq!(codes(&named.replace("| 231 | |", "| 231 | 32.5 |")), []);
+    }
+
+    #[test]
+    fn a_cell_that_a_row_names_cannot_be_left_empty() {
+        let found = errors(&INVOICE.replace("| 1576.24 |", "| |"));
+        assert_eq!(
+            found,
+            [(
+                "wrong-value",
+                16,
+                "column `net`: the formula gives `1576.24`, and the cell holds nothing".into()
+            )]
+        );
+        // A formula with no value is the one whose cell is empty.
+        let none = INVOICE.replace(
+            "| 1576.24 | {for=net is=\"subtotal + vat\"}",
+            "| | {for=net is=\"subtotal / 0\"}",
+        );
+        assert_eq!(errors(&none), []);
     }
 
     #[test]
@@ -865,27 +956,27 @@ mod tests {
         let body = "\
 ::: table
 :: column
-:: column {type=number}
+:: column {name=amount type=number}
 
 | Line | Amount |
 |--|--|
 | Revenue | |
 | Products | 100 |
 | Services | 50 |
-| Total revenue | 150 | {name=revenue is=\"sum(above)\"}
+| Total revenue | 150 | {name=revenue for=amount is=\"sum(above)\"}
 | Costs | |
 | Staff | 80 |
 | Rent | 20 |
-| Total costs | 100 | {name=costs is=\"sum(above)\"}
-| Profit | 50 | {name=profit is=\"revenue - costs\"}
-| Largest cost | 80 | {is=\"max(above)\"}
-| Lines | 0 | {is=\"count(above)\"}
+| Total costs | 100 | {name=costs for=amount is=\"sum(above)\"}
+| Profit | 50 | {name=profit for=amount is=\"revenue - costs\"}
+| Largest cost | 80 | {for=amount is=\"max(above)\"}
+| Lines | 0 | {for=amount is=\"count(above)\"}
 :::";
         // `max(above)` has no rows to read, so it has no value.
         let found = errors(body);
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].0, found[0].1), ("wrong-value", 19));
-        let body = body.replace("| Largest cost | 80 | {is=\"max(above)\"}\n", "");
+        let body = body.replace("| Largest cost | 80 | {for=amount is=\"max(above)\"}\n", "");
         assert_eq!(codes(&body), []);
         assert_eq!(
             codes(&body.replace("| 100 | {name=costs", "| 250 | {name=costs")).len(),
@@ -904,7 +995,10 @@ mod tests {
         let plain = "{name=b type=number}";
         assert_eq!(codes(&table(plain, "")), []);
         assert_eq!(
-            codes(&table(plain, "{name=total is=\"sum(above) + 1\"}")),
+            codes(&table(
+                plain,
+                "{name=total for=\"a b\" is=\"sum(above) + 1\"}"
+            )),
             []
         );
         for column in [
@@ -919,10 +1013,20 @@ mod tests {
             assert_eq!(codes(&table(column, "")), [("bad-formula", 7)], "{column}");
         }
         for row in [
-            "{is=\"a\"}",
-            "{is=\"nowhere\"}",
-            "{is=\"sum(below)\"}",
-            "{is=\"2 *\"}",
+            "{for=a is=\"a\"}",
+            "{for=a is=\"nowhere\"}",
+            "{for=a is=\"sum(below)\"}",
+            "{for=a is=\"2 *\"}",
+            // A formula and the columns it is about go together.
+            "{is=\"sum(above) + 1\"}",
+            "{for=a}",
+            // The columns are number columns of the table, each named once.
+            "{for=label is=\"sum(above) + 1\"}",
+            "{for=nowhere is=\"sum(above) + 1\"}",
+            "{for=\"a a\" is=\"sum(above) + 1\"}",
+            "{for=\"a  b\" is=\"sum(above) + 1\"}",
+            "{for=\"a,b\" is=\"sum(above) + 1\"}",
+            "{for=\"\" is=\"sum(above) + 1\"}",
         ] {
             assert_eq!(codes(&table(plain, row)), [("bad-formula", 12)], "{row}");
         }
@@ -932,11 +1036,14 @@ mod tests {
         let twice = "| x | 1 | 1 | {name=t}\n| y | 2 | 2 | {name=t}";
         let body = table(plain, "").replace("| x | 1 | 1 |\n| y | 2 | 2 | ", twice);
         assert_eq!(codes(&body), [("bad-table", 12)]);
-        let header = table(plain, "").replace("| l | a | b |", "| l | a | b | {is=\"a\"}");
-        assert_eq!(codes(&header), [("bad-table", 9)]);
+        for attrs in ["{is=\"a\"}", "{for=a}", "{name=head}"] {
+            let header = format!("| l | a | b | {attrs}");
+            let header = table(plain, "").replace("| l | a | b |", &header);
+            assert_eq!(codes(&header), [("bad-table", 9)], "{attrs}");
+        }
 
         // Without column lines there is nothing for a formula to be about.
-        let bare = "| a |\n|--|\n| 1 | {is=\"sum(above)\"}";
+        let bare = "| a |\n|--|\n| 1 | {for=a is=\"sum(above)\"}";
         assert_eq!(codes(bare), [("bad-formula", 6)]);
         assert_eq!(
             codes(&format!("::: table\n{bare}\n:::")),
@@ -982,7 +1089,8 @@ mod tests {
         );
         for row in 0..40_000 {
             if row % 100 == 99 {
-                body.push_str("| | | | {is=\"sum(above) + max(above) - min(above)\"}\n");
+                let formula = "sum(above) + max(above) - min(above)";
+                body.push_str(&format!("| 297 | | | {{for=a is=\"{formula}\"}}\n"));
             } else {
                 body.push_str("| 3 | 2.25 | 4.88 |\n");
             }

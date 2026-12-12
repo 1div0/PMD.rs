@@ -96,9 +96,9 @@ mod tests {
         |:------|----:|------:|--------:|\n\
         | Paper |  12 |  4.50 |   54.00 |\n\
         | Toner |  20 | 61.90 | 1238.00 |\n\
-        | Sum   |   < |     < | 1292.00 | {name=subtotal is=\"sum(above)\"}\n\
-        | VAT   |   < |     < |  284.24 | {name=vat is=\"round(subtotal * 0.22, 2)\"}\n\
-        | Total |   < |     < | 1576.24 | {is=\"subtotal + vat\"}\n\
+        | Sum   |   < |     < | 1292.00 | {name=subtotal for=net is=\"sum(above)\"}\n\
+        | VAT   |   < |     < |  284.24 | {name=vat for=net is=\"round(subtotal * 0.22, 2)\"}\n\
+        | Total |   < |     < | 1576.24 | {for=net is=\"subtotal + vat\"}\n\
         :::\n%PMD:end\n";
 
     fn codes(src: &str) -> Vec<&'static str> {
@@ -109,6 +109,16 @@ mod tests {
     #[test]
     fn a_file_whose_numbers_are_right_is_given_back_as_it_is() {
         assert_eq!(recalculated(INVOICE).unwrap(), INVOICE);
+    }
+
+    #[test]
+    fn a_cell_that_was_emptied_holds_its_number_again() {
+        // The total's cell, and then a line's, which the subtotal sums.
+        for (held, wrong) in [("| 1576.24 |", 1), ("|   54.00 |", 2)] {
+            let emptied = INVOICE.replace(held, "|         |");
+            assert_eq!(codes(&emptied), ["wrong-value"].repeat(wrong), "{held}");
+            assert_eq!(recalculated(&emptied).unwrap(), INVOICE, "{held}");
+        }
     }
 
     #[test]
@@ -125,9 +135,9 @@ mod tests {
             rows[3..],
             [
                 "| Toner |  21 | 61.90 | 1299.90 |",
-                "| Sum   |   < |     < | 1353.90 | {name=subtotal is=\"sum(above)\"}",
-                "| VAT   |   < |     < |  297.86 | {name=vat is=\"round(subtotal * 0.22, 2)\"}",
-                "| Total |   < |     < | 1651.76 | {is=\"subtotal + vat\"}",
+                "| Sum   |   < |     < | 1353.90 | {name=subtotal for=net is=\"sum(above)\"}",
+                "| VAT   |   < |     < |  297.86 | {name=vat for=net is=\"round(subtotal * 0.22, 2)\"}",
+                "| Total |   < |     < | 1651.76 | {for=net is=\"subtotal + vat\"}",
             ]
         );
         // Nothing but those four cells is different.
