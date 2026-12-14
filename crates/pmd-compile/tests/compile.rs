@@ -387,7 +387,7 @@ fn line_ends_of_any_kind_are_read() {
 #[test]
 fn the_specification_is_compiled_to_pages() {
     // Its code blocks show section markers.
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/SPEC.md");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../spec/SPEC.md");
     let markdown = std::fs::read_to_string(path).unwrap();
     let compiled = compiled(&markdown);
     assert!(compiled.text.contains("\n```\n%PMD-0.1\n\\%PMD:meta\n"));

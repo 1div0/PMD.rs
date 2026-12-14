@@ -174,7 +174,7 @@ mod tests {
     fn font(asset: &str) -> Vec<u8> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../spec/samples/invoice.pmd"
+            "/../../../spec/samples/invoice.pmd"
         );
         let src = std::fs::read_to_string(path).unwrap();
         let doc = pmd_parser::parse(&src).unwrap();

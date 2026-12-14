@@ -323,7 +323,7 @@ mod tests {
 
     fn sample(name: &str) -> String {
         let path = format!(
-            "{}/../../spec/samples/{name}.pmd",
+            "{}/../../../spec/samples/{name}.pmd",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(path).unwrap()

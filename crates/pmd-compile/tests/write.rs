@@ -5,7 +5,7 @@ use pmd_compile::write::{bare, body};
 use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
 
 fn sample(name: &str) -> String {
-    let path = format!("{}/../../spec/samples/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../../../spec/samples/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(path).unwrap()
 }
 

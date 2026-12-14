@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 use std::{env, fs};
 
 fn sample(name: &str) -> String {
-    let path = format!("{}/../../spec/samples/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../../../spec/samples/{name}", env!("CARGO_MANIFEST_DIR"));
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
@@ -72,7 +72,7 @@ fn fill_writes_the_values_to_the_form_section() {
     let dir = scratch("fill");
     let out = dir.join("out.pmd");
     let out = out.to_str().unwrap();
-    let form = format!("{}/../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
+    let form = format!("{}/../../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
 
     let fill = pmd(&[
         "fill",
@@ -101,7 +101,7 @@ fn fill_writes_the_values_to_the_form_section() {
 fn fill_refuses_what_the_form_cannot_hold() {
     let dir = scratch("refuse");
     let out = dir.join("out.pmd");
-    let form = format!("{}/../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
+    let form = format!("{}/../../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
 
     for (value, problem) in [
         ("colour=blue", "the body has no field named `colour`"),
@@ -123,7 +123,7 @@ fn a_recorded_layout_is_recorded_again() {
     let dir = scratch("recorded");
     let (recorded, out) = (dir.join("recorded.pmd"), dir.join("out.pmd"));
     let (recorded, out) = (recorded.to_str().unwrap(), out.to_str().unwrap());
-    let form = format!("{}/../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
+    let form = format!("{}/../../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
     assert!(pmd(&["record", &form, recorded]).status.success());
 
     let fill = pmd(&["fill", recorded, out, "organisation=Analytical Engines"]);
