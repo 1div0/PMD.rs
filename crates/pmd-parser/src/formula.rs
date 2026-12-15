@@ -575,4 +575,446 @@ mod tests {
         assert!(parse(&long, false).is_ok());
         assert!(parse(&format!("{long} + a"), false).is_err());
     }
+
+    // What follows checks formulas that are made up, thousands at a time,
+    // and not chosen by hand. The numbers of `Fraction` are worked out apart
+    // from `Number`, by section 3.5 of `SPEC.md` alone.
+
+    /// Numbers to pick from, one after another, the same on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+            from[self.roll(from.len())]
+        }
+    }
+
+    /// A formula as a tree.
+    #[derive(Debug, Clone)]
+    enum Expr {
+        Literal(&'static str),
+        /// A cell: the name that the formula writes, and its row and column.
+        Cell(&'static str, usize, usize),
+        Above(Aggregate),
+        Negate(Box<Expr>),
+        Abs(Box<Expr>),
+        Round(Box<Expr>, u32),
+        /// `+`, `-`, `*` or `/`.
+        Binary(char, Box<Expr>, Box<Expr>),
+    }
+
+    const LITERALS: &[&str] = &[
+        "0",
+        "1",
+        "2",
+        "3",
+        "7",
+        "10",
+        "0.5",
+        "0.125",
+        "0.005",
+        "2.675",
+        "0.22",
+        "100",
+        "1000000000",
+        "0.000000001",
+        "123456789.123456789",
+        "999999999999999999",
+    ];
+
+    /// What a cell of the made-up sheet holds: nothing, a number, or `?`
+    /// for a cell that cannot be read.
+    const HELD: &[&str] = &[
+        "",
+        "?",
+        "0",
+        "1",
+        "2",
+        "-3",
+        "7",
+        "12",
+        "0.5",
+        "-0.25",
+        "4.50",
+        "0.125",
+        "1.005",
+        "33.333",
+        "0.000000001",
+        "-123456789.123456789",
+        "1000000000",
+        "999999999999999999",
+        "-999999999999999999",
+    ];
+
+    impl Dice {
+        fn expr(&mut self, depth: usize, of_row: bool) -> Expr {
+            if depth == 0 || self.roll(4) == 0 {
+                return match (self.roll(6), of_row) {
+                    (0 | 1, _) => Expr::Literal(self.pick(LITERALS)),
+                    (2, true) => Expr::Above(
+                        [
+                            Aggregate::Sum,
+                            Aggregate::Count,
+                            Aggregate::Min,
+                            Aggregate::Max,
+                        ][self.roll(4)],
+                    ),
+                    // A name alone is a column in a column's formula, and a
+                    // row in a row's.
+                    (3 | 4, false) => {
+                        let column = self.roll(3);
+                        Expr::Cell(["a", "b", "c"][column], 0, column)
+                    }
+                    (3 | 4, true) => {
+                        let row = self.roll(2);
+                        Expr::Cell(["first", "last"][row], row, 0)
+                    }
+                    _ => {
+                        let (row, column) = (self.roll(2), self.roll(3));
+                        let names = [
+                            ["a@first", "b@first", "c@first"],
+                            ["a@last", "b@last", "c@last"],
+                        ];
+                        Expr::Cell(names[row][column], row, column)
+                    }
+                };
+            }
+            let inner = |dice: &mut Dice| Box::new(dice.expr(depth - 1, of_row));
+            match self.roll(10) {
+                0 => Expr::Negate(inner(self)),
+                1 => Expr::Abs(inner(self)),
+                2 => Expr::Round(inner(self), self.roll(10) as u32),
+                _ => {
+                    let sign = ['+', '-', '*', '/'][self.roll(4)];
+                    Expr::Binary(sign, inner(self), inner(self))
+                }
+            }
+        }
+
+        /// Spaces, or none, where the grammar lets them stand.
+        fn gap(&mut self) -> &'static str {
+            ["", "", " ", "  "][self.roll(4)]
+        }
+
+        /// The formula as text that is read as this tree and no other.
+        /// `tight` is how tightly what is around it binds: 1 for a sum, 2
+        /// for a product, 3 for a minus sign.
+        fn written(&mut self, expr: &Expr, tight: u8) -> String {
+            let own = match expr {
+                Expr::Binary('+' | '-', ..) => 1,
+                Expr::Binary(..) => 2,
+                Expr::Negate(_) => 3,
+                _ => 4,
+            };
+            let text = match expr {
+                Expr::Literal(text) | Expr::Cell(text, ..) => text.to_string(),
+                Expr::Above(aggregate) => {
+                    let name = match aggregate {
+                        Aggregate::Sum => "sum",
+                        Aggregate::Count => "count",
+                        Aggregate::Min => "min",
+                        Aggregate::Max => "max",
+                    };
+                    format!("{name}({}above{})", self.gap(), self.gap())
+                }
+                Expr::Negate(inner) => format!("-{}{}", self.gap(), self.written(inner, 3)),
+                Expr::Abs(inner) => {
+                    format!(
+                        "abs({}{}{})",
+                        self.gap(),
+                        self.written(inner, 0),
+                        self.gap()
+                    )
+                }
+                Expr::Round(inner, decimals) => format!(
+                    "round({}{}{},{}{decimals}{})",
+                    self.gap(),
+                    self.written(inner, 0),
+                    self.gap(),
+                    self.gap(),
+                    self.gap()
+                ),
+                // The right side of two that bind alike is in brackets, so
+                // that `a - (b - c)` is not read as `a - b - c`.
+                Expr::Binary(sign, left, right) => format!(
+                    "{}{}{sign}{}{}",
+                    self.written(left, own),
+                    self.gap(),
+                    self.gap(),
+                    self.written(right, own + 1)
+                ),
+            };
+            if own < tight || self.roll(8) == 0 {
+                format!("({}{text}{})", self.gap(), self.gap())
+            } else {
+                text
+            }
+        }
+    }
+
+    /// A fraction in lowest terms, with its sign on top.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Fraction {
+        top: i128,
+        bottom: i128,
+    }
+
+    const TEN_18: i128 = 1_000_000_000_000_000_000;
+
+    /// `top / bottom`, if both of its parts are below ten to the eighteenth
+    /// in lowest terms. `bottom` is not zero.
+    fn fraction(top: i128, bottom: i128) -> Result<Fraction, Stop> {
+        let (mut shared, mut rest) = (top.abs(), bottom.abs());
+        while rest != 0 {
+            (shared, rest) = (rest, shared % rest);
+        }
+        let sign = if (top < 0) == (bottom < 0) { 1 } else { -1 };
+        let (top, bottom) = (sign * (top.abs() / shared), bottom.abs() / shared);
+        if top.abs() >= TEN_18 || bottom >= TEN_18 {
+            return Err(Stop::TooLarge);
+        }
+        Ok(Fraction { top, bottom })
+    }
+
+    /// The fraction that digits with a point, and a minus sign or none, say.
+    fn said(text: &str) -> Fraction {
+        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        let after = text.split_once('.').map_or(0, |(_, after)| after.len());
+        let top: i128 = digits.parse().unwrap();
+        let top = if text.starts_with('-') { -top } else { top };
+        fraction(top, 10i128.pow(after as u32)).unwrap()
+    }
+
+    /// The fraction times ten to the `decimals`, as the nearest whole
+    /// number: half goes away from zero.
+    fn nearest(value: Fraction, decimals: u32) -> i128 {
+        let scaled = value.top.abs() * 10i128.pow(decimals);
+        let whole = (2 * scaled + value.bottom) / (2 * value.bottom);
+        if value.top < 0 { -whole } else { whole }
+    }
+
+    /// The fraction as a cell writes it, with `decimals` digits after the
+    /// point, if that is at most eighteen digits.
+    fn shown(value: Fraction, decimals: u32) -> Result<String, Stop> {
+        let whole = nearest(value, decimals);
+        let mut digits = whole.abs().to_string();
+        while digits.len() <= decimals as usize {
+            digits.insert(0, '0');
+        }
+        if digits.len() > 18 {
+            return Err(Stop::TooLarge);
+        }
+        if decimals > 0 {
+            digits.insert(digits.len() - decimals as usize, '.');
+        }
+        Ok(if whole < 0 {
+            format!("-{digits}")
+        } else {
+            digits
+        })
+    }
+
+    /// What a cell gives: nothing if it is empty.
+    fn held(text: &str) -> Result<Option<Fraction>, Stop> {
+        match text {
+            "" => Ok(None),
+            "?" => Err(Stop::Unreadable),
+            _ => Ok(Some(said(text))),
+        }
+    }
+
+    /// The value of the tree by section 3.5, worked out with `Fraction`.
+    fn worked_out(
+        expr: &Expr,
+        cells: &[[&str; 3]; 2],
+        above: &[&str],
+    ) -> Result<Option<Fraction>, Stop> {
+        let value = |inner: &Expr| worked_out(inner, cells, above);
+        Ok(match expr {
+            Expr::Literal(text) => Some(said(text)),
+            Expr::Cell(_, row, column) => held(cells[*row][*column])?,
+            Expr::Above(aggregate) => {
+                let mut numbers = Vec::new();
+                let mut sum = said("0");
+                for text in above {
+                    if let Some(number) = held(text)? {
+                        numbers.push(number);
+                        if *aggregate == Aggregate::Sum {
+                            let top = sum.top * number.bottom + number.top * sum.bottom;
+                            sum = fraction(top, sum.bottom * number.bottom)?;
+                        }
+                    }
+                }
+                let less = |a: &Fraction, b: &Fraction| a.top * b.bottom < b.top * a.bottom;
+                let best = |wanted: bool| {
+                    let mut best: Option<Fraction> = None;
+                    for number in &numbers {
+                        if best.is_none_or(|best| less(number, &best) == wanted && *number != best)
+                        {
+                            best = Some(*number);
+                        }
+                    }
+                    best
+                };
+                match aggregate {
+                    Aggregate::Sum => Some(sum),
+                    Aggregate::Count => Some(fraction(numbers.len() as i128, 1)?),
+                    Aggregate::Min => best(true),
+                    Aggregate::Max => best(false),
+                }
+            }
+            Expr::Negate(inner) => value(inner)?.map(|number| Fraction {
+                top: -number.top,
+                ..number
+            }),
+            Expr::Abs(inner) => value(inner)?.map(|number| Fraction {
+                top: number.top.abs(),
+                ..number
+            }),
+            Expr::Round(inner, decimals) => match value(inner)? {
+                Some(number) => Some(fraction(nearest(number, *decimals), 10i128.pow(*decimals))?),
+                None => None,
+            },
+            Expr::Binary(sign, left, right) => {
+                let (left, right) = (value(left)?, value(right)?);
+                let (Some(left), Some(right)) = (left, right) else {
+                    return Ok(None);
+                };
+                match sign {
+                    '+' => Some(fraction(
+                        left.top * right.bottom + right.top * left.bottom,
+                        left.bottom * right.bottom,
+                    )?),
+                    '-' => Some(fraction(
+                        left.top * right.bottom - right.top * left.bottom,
+                        left.bottom * right.bottom,
+                    )?),
+                    '*' => Some(fraction(left.top * right.top, left.bottom * right.bottom)?),
+                    _ if right.top == 0 => None,
+                    _ => Some(fraction(left.top * right.bottom, left.bottom * right.top)?),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn any_formula_gives_what_the_specification_says() {
+        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+        let (mut numbers, mut nothing, mut large, mut unread) = (0, 0, 0, 0);
+        for round in 0..20_000 {
+            let of_row = dice.roll(2) == 0;
+            let expr = dice.expr(4, of_row);
+            let text = dice.written(&expr, 0);
+            if text.len() > MAX_LENGTH {
+                continue;
+            }
+            let mut cells = [[""; 3]; 2];
+            for cell in cells.iter_mut().flatten() {
+                // Most cells hold a number, so that most formulas have a value.
+                *cell = match dice.roll(12) {
+                    0 => "",
+                    1 => "?",
+                    _ => HELD[2 + dice.roll(HELD.len() - 2)],
+                };
+            }
+            let above: Vec<&str> = (0..dice.roll(5)).map(|_| dice.pick(HELD)).collect();
+            let decimals = dice.roll(10) as u32;
+
+            let formula = parse(&text, of_row)
+                .unwrap_or_else(|error| panic!("round {round}: `{text}`: {error}"));
+            let given = formula
+                .value(&sheet(cells, &above), &mut Vec::new())
+                .and_then(|value| match value {
+                    Some(number) => Ok(Some(number.write(decimals)?)),
+                    None => Ok(None),
+                });
+            let expected = worked_out(&expr, &cells, &above).and_then(|value| match value {
+                Some(number) => Ok(Some(shown(number, decimals)?)),
+                None => Ok(None),
+            });
+            assert_eq!(
+                given, expected,
+                "round {round}: `{text}` to {decimals} decimals, with {cells:?} and {above:?} above"
+            );
+            match given {
+                Ok(Some(_)) => numbers += 1,
+                Ok(None) => nothing += 1,
+                Err(Stop::TooLarge) => large += 1,
+                Err(Stop::Unreadable) => unread += 1,
+            }
+        }
+        // Every kind of outcome is met often.
+        let met = (numbers, nothing, large, unread);
+        assert!(
+            numbers > 4000 && nothing > 1000 && large > 500 && unread > 500,
+            "{met:?}"
+        );
+    }
+
+    #[test]
+    fn any_text_is_a_formula_or_is_refused() {
+        const PIECES: &[&str] = &[
+            "a",
+            "b",
+            "c",
+            "label",
+            "first",
+            "last",
+            "nowhere",
+            "above",
+            "sum",
+            "count",
+            "min",
+            "max",
+            "abs",
+            "round",
+            "(",
+            "(",
+            ")",
+            ")",
+            ",",
+            "@",
+            "+",
+            "-",
+            "*",
+            "/",
+            " ",
+            "  ",
+            "\t",
+            "0",
+            "1",
+            "12",
+            "4.50",
+            ".",
+            "1.",
+            "999999999999999999",
+            "9999999999999999999",
+            "é",
+            "$",
+            "A",
+            "_",
+            "x",
+        ];
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+        let mut read = 0;
+        for _ in 0..40_000 {
+            let text: String = (0..dice.roll(12)).map(|_| dice.pick(PIECES)).collect();
+            for of_row in [false, true] {
+                let Ok(formula) = parse(&text, of_row) else {
+                    continue;
+                };
+                read += 1;
+                // Whatever it gives, working it out comes to an end.
+                let _ = formula.value(&sheet(CELLS, &["1", "", "?"]), &mut Vec::new());
+            }
+        }
+        assert!(read > 1000, "{read}");
+    }
 }
