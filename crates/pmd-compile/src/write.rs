@@ -496,6 +496,10 @@ fn name_len(text: &str) -> usize {
 fn guarded(line: &str) -> String {
     let hashes = line.bytes().take_while(|&b| b == b'#').count();
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    // Three or more of one mark, with spaces between them or with none.
+    let mut marks = line.bytes().filter(|b| !matches!(b, b' ' | b'\t'));
+    let mark = marks.next().filter(|b| matches!(b, b'-' | b'*' | b'_'));
+    let rule = mark.is_some_and(|mark| marks.clone().all(|b| b == mark) && marks.count() >= 2);
     let numbered =
         (1..=9).contains(&digits) && (line[digits..].starts_with(". ") || &line[digits..] == ".");
     let first = (1..=6).contains(&hashes) && line[hashes..].starts_with(' ')
@@ -504,7 +508,7 @@ fn guarded(line: &str) -> String {
         || line.starts_with("- ")
         || line == "+"
         || line == "-"
-        || line == "---"
+        || rule
         || line.starts_with("::")
         || line.starts_with("%PMD:");
     match (first, numbered) {

@@ -230,7 +230,7 @@ fn classify<'a>(
     if let Some((level, rest)) = heading(t) {
         return Ok(Start::Heading(level, rest));
     }
-    if t.trim_end() == "---" {
+    if is_rule(t) {
         return Ok(Start::Rule);
     }
     if t.starts_with('>') {
@@ -246,6 +246,22 @@ fn classify<'a>(
         return Ok(Start::Table);
     }
     Ok(Start::Paragraph)
+}
+
+/// A rule: three or more hyphens, asterisks or underscores, all the same,
+/// and nothing else on the line but spaces and tabs.
+fn is_rule(t: &str) -> bool {
+    let mut marks = t.bytes().filter(|b| !matches!(b, b' ' | b'\t'));
+    match marks.next() {
+        Some(first @ (b'-' | b'*' | b'_')) => {
+            let mut count = 1;
+            marks.all(|mark| {
+                count += 1;
+                mark == first
+            }) && count >= 3
+        }
+        _ => false,
+    }
 }
 
 fn is_blank(t: &str) -> bool {
@@ -398,6 +414,8 @@ fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKi
         }
         items.push(parse_blocks(&item, depth + 1)?);
         match next_content(j) {
+            // A rule comes before a list item: `- - -` ends the list.
+            Some(k) if is_rule(lines[k].text) => break,
             Some(k) if list_marker(lines[k].text).is_some_and(|(m, ..)| m == mark) => j = k,
             _ => break,
         }
@@ -691,6 +709,40 @@ mod tests {
                 Inline::SoftBreak,
                 t("+1")
             ])]
+        );
+    }
+
+    #[test]
+    fn a_rule_is_three_or_more_of_one_mark() {
+        for rule in [
+            "---",
+            "***",
+            "___",
+            "- - -",
+            "*  *  *",
+            "_\t_\t_",
+            "----------",
+            "--- ",
+        ] {
+            assert_eq!(kinds(rule), [BlockKind::Rule], "{rule:?}");
+        }
+        for text in ["--", "-*-", "--- a", "+++", "==="] {
+            assert_eq!(kinds(text), [para(text)], "{text:?}");
+        }
+        // A rule ends a paragraph and a list, and is no item of the list.
+        let item = |line: usize, text: &str| BlockKind::List {
+            start: None,
+            items: vec![vec![block(line, para(text))]],
+        };
+        assert_eq!(
+            kinds("text\n***\n- a\n- - -\n- b"),
+            [
+                para("text"),
+                BlockKind::Rule,
+                item(3, "a"),
+                BlockKind::Rule,
+                item(5, "b")
+            ]
         );
     }
 
