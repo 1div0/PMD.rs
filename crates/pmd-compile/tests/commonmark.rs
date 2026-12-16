@@ -1,6 +1,6 @@
 //! The body against CommonMark, on the examples of the CommonMark
 //! specification: how the parser reads each, beside a CommonMark reader, is
-//! recorded.
+//! recorded, and no line changes a block that is complete.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -301,4 +301,134 @@ fn every_example_is_read_as_recorded() {
         assert_eq!(got, want, "the reading of an example differs");
     }
     assert_eq!(record.lines().count(), recorded.lines().count());
+}
+
+/// Numbers to pick from, one after another, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+}
+
+/// What a body is made up of: pieces that follow one another in any order,
+/// with a blank line between two of them or with none.
+const PIECES: [&str; 24] = [
+    "# A heading",
+    "## Another {#place}",
+    "A line of text.",
+    "More *text* with `code`\nover two lines.",
+    "text | with a bar",
+    "a line that ends with a backslash\\",
+    "| a | b |\n|:--|--:|\n| 1 | 2 |",
+    "| a | b |",
+    "|:--|--:|",
+    "| one cell |",
+    "- an item",
+    "- an item\n  more of the item\n\n  - an item inside",
+    "1. the first\n2. the second\n   more of it",
+    "2. the second",
+    "> a quote",
+    "> a quote\n>\n> - an item in a quote",
+    "---",
+    "```\ncode\n\n# no heading\n```",
+    "```text\n| a |\n```",
+    "::: note\nInside the note.\n\n- an item\n:::",
+    ":: page-break",
+    "![a picture](asset:picture)",
+    ":page{of=place}",
+    "",
+];
+
+/// The body of a sample: the lines between its marker and the next one.
+fn body_of(name: &str) -> Vec<String> {
+    let path = format!(
+        "{}/../../spec/samples/{name}.pmd",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = fs::read_to_string(path).unwrap();
+    let lines = text.lines().skip_while(|line| *line != "%PMD:body").skip(1);
+    lines
+        .take_while(|line| !line.starts_with("%PMD:"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn lines_of(text: &str) -> Vec<String> {
+    text.split('\n').map(str::to_string).collect()
+}
+
+/// The blocks that `lines` are read as, as the body of a file, if they are read.
+fn blocks(lines: &[String]) -> Option<Vec<Block>> {
+    let body = lines.join("\n");
+    let file = format!("%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n{body}\n%PMD:end\n");
+    parse(&file).ok().map(|document| document.body)
+}
+
+/// A body can be shown while it arrives. Of the lines that have come, every
+/// block but the last is complete, and so is the last after a blank line,
+/// unless it is a list, which a blank line does not end. A complete block is
+/// in the whole body as it is in the part. A part that is not read, because a
+/// code block or a directive in it is open, shows nothing new.
+#[test]
+fn no_line_changes_a_block_that_is_complete() {
+    let mut bodies: Vec<Vec<String>> = ["minimal", "article", "report", "invoice", "form"]
+        .iter()
+        .map(|name| body_of(name))
+        .collect();
+    bodies.extend(
+        examples()
+            .iter()
+            .map(|example| lines_of(example.trim_end_matches('\n'))),
+    );
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..2000 {
+        let mut body = String::new();
+        for piece in 0..2 + dice.roll(7) {
+            if piece > 0 {
+                body.push_str(["\n", "\n\n"][dice.roll(2)]);
+            }
+            body.push_str(PIECES[dice.roll(PIECES.len())]);
+        }
+        bodies.push(lines_of(&body));
+    }
+
+    let (mut read, mut cuts) = (0, 0);
+    for body in &bodies {
+        let Some(whole) = blocks(body) else { continue };
+        read += 1;
+        for count in 1..body.len() {
+            let Some(part) = blocks(&body[..count]) else {
+                continue;
+            };
+            cuts += 1;
+            let list = matches!(
+                part.last(),
+                Some(Block {
+                    kind: BlockKind::List { .. },
+                    ..
+                })
+            );
+            let ended = body[count - 1].trim().is_empty() && !list;
+            let complete = if ended {
+                part.len()
+            } else {
+                part.len().saturating_sub(1)
+            };
+            assert!(
+                whole.len() >= complete && part[..complete] == whole[..complete],
+                "after {count} lines of:\n{}",
+                body.join("\n")
+            );
+        }
+    }
+    // Enough bodies are read, and cut at enough places, for this to say something.
+    assert!(
+        read > 1500 && cuts > 10000,
+        "{read} bodies read, cut at {cuts} places"
+    );
 }
