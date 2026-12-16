@@ -126,7 +126,18 @@ impl<'a> Reader<'a> {
             }
             held += 1;
         }
-        self.close_to(held)?;
+        if held < self.open.len() {
+            // A line of a paragraph need not have the marks of what holds
+            // the paragraph: if it starts no block, the paragraph goes on.
+            if let Leaf::Paragraph(lines) = &mut self.leaf
+                && !is_blank(rest)
+                && matches!(start_of(rest, false, no), Ok(Start::Paragraph))
+            {
+                lines.push(Line { no, text: rest });
+                return Ok(());
+            }
+            self.close_to(held)?;
+        }
 
         if let Leaf::Code { fence, lines, .. } = &mut self.leaf {
             if is_closer(rest, fence.0, fence.1) {
@@ -865,18 +876,20 @@ mod tests {
     #[test]
     fn paragraphs_and_interruptions() {
         assert_eq!(
-            kinds("Items:\n- a\n- b\n\n1986. A great year\nfor music\n2. still text"),
+            kinds("Items:\n- a\n- b\n\nIt was\n1986. A great year\n2. still text"),
             [
                 para("Items:"),
                 BlockKind::List {
                     start: None,
                     items: vec![vec![block(2, para("a"))], vec![block(3, para("b"))]]
                 },
-                BlockKind::List {
-                    start: Some(1986),
-                    items: vec![vec![block(5, para("A great year"))]]
-                },
-                BlockKind::Paragraph(vec![t("for music"), Inline::SoftBreak, t("2. still text")]),
+                BlockKind::Paragraph(vec![
+                    t("It was"),
+                    Inline::SoftBreak,
+                    t("1986. A great year"),
+                    Inline::SoftBreak,
+                    t("2. still text")
+                ]),
             ]
         );
         // An item with nothing in it does not interrupt a paragraph.
@@ -1103,9 +1116,64 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_goes_on_without_the_marks_of_what_holds_it() {
+        let two = || BlockKind::Paragraph(vec![t("a"), Inline::SoftBreak, t("b")]);
+        assert_eq!(kinds("> a\nb"), [BlockKind::Quote(vec![block(1, two())])]);
+        assert_eq!(
+            kinds("- a\nb"),
+            [BlockKind::List {
+                start: None,
+                items: vec![vec![block(1, two())]]
+            }]
+        );
+        // Through more than one of them.
+        let inner = BlockKind::List {
+            start: Some(1),
+            items: vec![vec![block(1, BlockKind::Quote(vec![block(1, two())]))]],
+        };
+        assert_eq!(
+            kinds("> 1. > a\nb"),
+            [BlockKind::Quote(vec![block(1, inner.clone())])]
+        );
+        assert_eq!(
+            kinds("> 1. > a\n> b"),
+            [BlockKind::Quote(vec![block(1, inner)])]
+        );
+        // Not after a blank line, and not into anything but a paragraph.
+        assert_eq!(
+            kinds("> a\n\nb"),
+            [BlockKind::Quote(vec![block(1, para("a"))]), para("b")]
+        );
+        assert_eq!(kinds("> # a\nb").len(), 2);
+        assert_eq!(code_of("> ```\nb"), ("unclosed-fence", 1));
+        // A line that starts a block starts it, whatever could not
+        // interrupt the paragraph where it is: a list that starts at 2,
+        // an item with nothing in it.
+        assert_eq!(kinds("> a\n---").len(), 2);
+        assert_eq!(kinds("> a\n# b").len(), 2);
+        assert_eq!(kinds("> a\n2. b").len(), 2);
+        assert_eq!(kinds("> a\n-").len(), 2);
+        assert_eq!(kinds("- a\n- b\nc\n- d"), kinds("- a\n- b\n  c\n- d"));
+        // Under such a line, a line of `=` makes no heading: it is text.
+        assert_eq!(
+            kinds("> a\nb\n==="),
+            [BlockKind::Quote(vec![block(
+                1,
+                BlockKind::Paragraph(vec![
+                    t("a"),
+                    Inline::SoftBreak,
+                    t("b"),
+                    Inline::SoftBreak,
+                    t("===")
+                ])
+            )])]
+        );
+    }
+
+    #[test]
     fn quotes() {
         assert_eq!(
-            kinds("> # Q\n>\n> text\nafter"),
+            kinds("> # Q\n>\n> text\n\nafter"),
             [
                 BlockKind::Quote(vec![
                     block(
