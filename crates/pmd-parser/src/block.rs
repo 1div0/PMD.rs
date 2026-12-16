@@ -1,5 +1,6 @@
 use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
+use crate::entities::unescaped;
 use crate::error::Error;
 use crate::inline::parse_inlines;
 
@@ -95,7 +96,7 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                     .join("\n");
                 i = close + 1;
                 BlockKind::Code {
-                    info: info.to_string(),
+                    info: unescaped(info),
                     text: code,
                 }
             }

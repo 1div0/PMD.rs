@@ -17,6 +17,7 @@ mod block;
 mod check;
 mod container;
 mod edit;
+mod entities;
 mod error;
 mod formula;
 mod inline;

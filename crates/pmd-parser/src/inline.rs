@@ -1,5 +1,6 @@
 use crate::ast::{Attrs, Inline};
 use crate::attrs::parse_attrs_at;
+use crate::entities::reference;
 use crate::unicode::{is_punctuation, is_whitespace};
 
 /// Emphasis and links nested deeper than this stay literal text.
@@ -81,7 +82,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             },
             b'\n' => {
                 // Two or more spaces before the line end make it a hard break.
-                let br = if text.ends_with("  ") {
+                let br = if src[..pos].ends_with("  ") {
                     Inline::HardBreak
                 } else {
                     Inline::SoftBreak
@@ -228,6 +229,23 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     }
                 }
             }
+            b'&' => match reference(&src[pos..]) {
+                // A space that is written so is not one that the end of a
+                // line drops: it is kept apart from the text before it.
+                Some((chars, len)) if chars.ends_with([' ', '\t']) => {
+                    flush(&mut nodes, &mut text);
+                    nodes.push(Node::Inline(Inline::Text(chars), 0));
+                    pos += len;
+                }
+                Some((chars, len)) => {
+                    text.push_str(&chars);
+                    pos += len;
+                }
+                None => {
+                    text.push('&');
+                    pos += 1;
+                }
+            },
             b'<' => match address(&src[pos..]) {
                 Some((target, len)) => {
                     flush(&mut nodes, &mut text);
@@ -245,7 +263,17 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                 let special = |c: &u8| {
                     matches!(
                         c,
-                        b'\\' | b'\n' | b'`' | b'*' | b'_' | b'[' | b']' | b'!' | b':' | b'<'
+                        b'\\'
+                            | b'\n'
+                            | b'`'
+                            | b'*'
+                            | b'_'
+                            | b'['
+                            | b']'
+                            | b'!'
+                            | b':'
+                            | b'<'
+                            | b'&'
                     )
                 };
                 let end = b[pos + 1..]
@@ -393,6 +421,16 @@ fn destination(src: &str, at: usize) -> Option<(String, usize)> {
                 out.push(b[i + 1] as char);
                 i += 2;
             }
+            b'&' => match reference(&src[i..]) {
+                Some((chars, len)) => {
+                    out.push_str(&chars);
+                    i += len;
+                }
+                None => {
+                    out.push('&');
+                    i += 1;
+                }
+            },
             _ => {
                 let c = src[i..].chars().next()?;
                 out.push(c);
@@ -638,6 +676,32 @@ mod tests {
         assert_eq!(
             parse_inlines("a*`b`*"),
             [t("a*"), Code("b".to_string()), t("*")]
+        );
+    }
+
+    #[test]
+    fn a_character_is_written_by_name_or_by_number() {
+        assert_eq!(
+            parse_inlines("&copy; &#169; &#xA9; &amp; AT&T &x; &copy"),
+            [t("© © © & AT&T &x; &copy")]
+        );
+        // What it gives is text, and opens and closes nothing.
+        assert_eq!(parse_inlines("&#42;a&#42;"), [t("*a*")]);
+        assert_eq!(parse_inlines("&#91;a](b)"), [t("[a](b)")]);
+        assert_eq!(
+            parse_inlines("\\&copy; and `&copy;`"),
+            [t("&copy; and "), Code("&copy;".to_string())]
+        );
+        // It is read in a target.
+        assert_eq!(
+            parse_inlines("[a](b?c&amp;d&e=&#102;)"),
+            [link("b?c&d&e=f", vec![t("a")])]
+        );
+        // A space written so stays at the end of a line, and makes no
+        // hard break of it.
+        assert_eq!(
+            parse_inlines("a&#32;&#32;\nb&nbsp;"),
+            [t("a  "), SoftBreak, t("b\u{a0}")]
         );
     }
 
@@ -931,6 +995,9 @@ mod tests {
             ":".repeat(n),
             " :abcdefgh".repeat(n),
             "<".repeat(n),
+            "&".repeat(n),
+            "&#".repeat(n),
+            "&CounterClockwiseContourIntegra".repeat(n),
             "<ab:c".repeat(n),
             "[a <ab:c> ".repeat(n),
             "[a [b](c:d) ".repeat(n),

@@ -63,6 +63,12 @@ fn text_is_escaped_where_it_would_be_markup() {
         written(vec![text("snake_case_name and a_b")]),
         "snake_case_name and a_b"
     );
+    // An ampersand is escaped where a name or a number and a semicolon
+    // follow it.
+    assert_eq!(
+        written(vec![text("&copy; &#169; &#xA9; & AT&T &a b; &;")]),
+        r"\&copy; \&#169; \&#xA9; & AT&T &a b; &;"
+    );
     // An underscore is escaped where it could open emphasis or close it,
     // and at either end of the text, where what is beside it is not known.
     assert_eq!(written(vec![text("a _b_ c")]), r"a \_b\_ c");
@@ -406,6 +412,7 @@ impl Dice {
             "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":",
             "::", ":::", "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ",
             "12.", "-", "---", "%PMD:", "<", "^", "_", "~~", "é", "\u{a0}", "\t", "=", "\"", ".",
+            "&", "&amp;", "&#", "1;", ";",
         ];
         let count = 1 + self.roll(6);
         (0..count).map(|_| self.pick(PIECES)).collect()
@@ -472,7 +479,9 @@ impl Dice {
                 content: self.inlines(2),
             },
             3 => BlockKind::Code {
-                info: self.pick(&["", "rust", "a b"]).to_string(),
+                info: self
+                    .pick(&["", "rust", "a b", "a\\+b &amp; c\\\\"])
+                    .to_string(),
                 text: (0..self.roll(4))
                     .map(|_| self.text())
                     .collect::<Vec<_>>()

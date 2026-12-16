@@ -316,7 +316,7 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
             };
             let longest = text.split('\n').map(ticks).max().unwrap_or(0);
             let fence = "`".repeat(3.max(longest + 1));
-            lines.push(format!("{fence}{info}"));
+            lines.push(format!("{fence}{}", info_string(info)));
             // The reader takes one backslash away from a line that starts
             // with backslashes and then as a section marker does.
             let shown = |line: &str| match line.trim_start_matches('\\') {
@@ -546,6 +546,7 @@ fn escaped(out: &mut String, text: &str, place: Place, link: bool) {
                 .and_then(|run| run.split_once('>'))
                 .is_some_and(|(address, _)| address.contains([':', '@'])),
             '{' => place.heading,
+            '&' => names_a_character(rest),
             // Before the bracket of a link, it makes the link an image.
             '!' => rest.is_empty() && link,
             // With a name and a bracket or a brace, it is a directive.
@@ -561,6 +562,34 @@ fn escaped(out: &mut String, text: &str, place: Place, link: bool) {
         }
         out.push(ch);
     }
+}
+
+/// The info string of a code block, with a backslash before each backslash
+/// and each ampersand that would otherwise be read with what follows it.
+fn info_string(info: &str) -> String {
+    let mut out = String::with_capacity(info.len());
+    for (at, ch) in info.char_indices() {
+        let rest = &info[at + ch.len_utf8()..];
+        let escape = match ch {
+            '\\' => rest.starts_with(|next: char| next.is_ascii_punctuation()),
+            '&' => names_a_character(rest),
+            _ => false,
+        };
+        if escape {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Whether `rest`, after an ampersand, goes on as the name or the number of
+/// a character does: letters and digits, with a `#` before them or without,
+/// and a semicolon. Which names are names is left to the reader.
+fn names_a_character(rest: &str) -> bool {
+    let name = rest.strip_prefix('#').unwrap_or(rest);
+    let length = name.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    length > 0 && name[length..].starts_with(';')
 }
 
 /// The length of the directive name that `text` starts with.
@@ -634,8 +663,9 @@ fn code(out: &mut String, text: &str) {
 
 /// The target of a link or an image, between its parentheses.
 fn destination(out: &mut String, target: &str, place: Place) {
-    for ch in target.chars() {
-        if matches!(ch, '\\' | '(' | ')') || (ch == '|' && place.cell) {
+    for (at, ch) in target.char_indices() {
+        let character = ch == '&' && names_a_character(&target[at + 1..]);
+        if matches!(ch, '\\' | '(' | ')') || (ch == '|' && place.cell) || character {
             out.push('\\');
         }
         out.push(ch);

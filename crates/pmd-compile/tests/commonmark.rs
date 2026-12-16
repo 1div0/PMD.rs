@@ -326,6 +326,25 @@ fn every_example_is_read_as_recorded() {
     assert_eq!(record.lines().count(), recorded.lines().count());
 }
 
+/// The parser has its own list of the characters that have a name. Each is
+/// read as the CommonMark reader reads it.
+#[test]
+fn every_named_character_is_read_the_same() {
+    let list = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pmd-parser/src/entities.txt");
+    let list = fs::read_to_string(list).unwrap();
+    let names: Vec<&str> = list
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    assert_eq!(names.len(), 2125);
+    for name in names {
+        let markdown = format!("a&{name};b [c](d&{name};e)\n");
+        let file = file(&markdown);
+        let document = parse(&file).unwrap();
+        assert_eq!(outline(&document.body), commonmark(&markdown), "{name}");
+    }
+}
+
 /// Numbers to pick from, one after another, the same on every run.
 struct Dice(u64);
 
