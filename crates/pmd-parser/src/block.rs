@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::entities::unescaped;
@@ -11,6 +13,64 @@ const MAX_DEPTH: usize = 32;
 struct Line<'a> {
     no: usize,
     text: &'a str,
+}
+
+/// What is left of a line after the marks of the blocks that hold it.
+#[derive(Clone, Copy)]
+struct Rest<'a> {
+    /// The spaces that stand before `text`: what is left of a tab of which
+    /// a part was taken.
+    pad: usize,
+    /// The column that `text` starts in. A tab reaches the next column that
+    /// is a multiple of four.
+    col: usize,
+    text: &'a str,
+}
+
+impl<'a> Rest<'a> {
+    /// By how many columns the text is indented, and what follows the
+    /// spaces and tabs that indent it.
+    fn indent(self) -> (usize, Rest<'a>) {
+        let mut col = self.col;
+        let mut bytes = 0;
+        for byte in self.text.bytes() {
+            match byte {
+                b' ' => col += 1,
+                b'\t' => col += 4 - col % 4,
+                _ => break,
+            }
+            bytes += 1;
+        }
+        let text = &self.text[bytes..];
+        (self.pad + col - self.col, Rest { pad: 0, col, text })
+    }
+
+    /// What is left without `columns` columns of what indents it, or
+    /// without all of it if that is less.
+    fn skip(mut self, mut columns: usize) -> Rest<'a> {
+        let taken = self.pad.min(columns);
+        self.pad -= taken;
+        columns -= taken;
+        while columns > 0 {
+            let width = match self.text.as_bytes().first() {
+                Some(b' ') => 1,
+                Some(b'\t') => 4 - self.col % 4,
+                _ => break,
+            };
+            self.text = &self.text[1..];
+            self.col += width;
+            self.pad = width.saturating_sub(columns);
+            columns = columns.saturating_sub(width);
+        }
+        self
+    }
+
+    /// What follows a mark of `bytes` bytes that the text starts with.
+    fn after(self, bytes: usize) -> Rest<'a> {
+        let text = &self.text[bytes..];
+        let col = self.col + bytes;
+        Rest { pad: 0, col, text }
+    }
 }
 
 /// What a line that is not blank starts.
@@ -58,10 +118,10 @@ enum Leaf<'a> {
     Code {
         line: usize,
         fence: (u8, usize),
-        /// By how many spaces its first line is indented.
+        /// By how many columns its first line is indented.
         indent: usize,
         info: &'a str,
-        lines: Vec<&'a str>,
+        lines: Vec<Cow<'a, str>>,
     },
     /// The rows of a table, the delimiter row among them.
     Table(Vec<Line<'a>>),
@@ -107,7 +167,11 @@ impl<'a> Reader<'a> {
     fn line(&mut self, Line { no, text }: Line<'a>) -> Result<(), Error> {
         // The open blocks that the line goes on, the body among them, and
         // what is left of the line after their marks.
-        let mut rest = text;
+        let mut rest = Rest {
+            pad: 0,
+            col: 0,
+            text,
+        };
         let mut held = 1;
         while held < self.open.len() {
             match self.open[held].kind {
@@ -116,7 +180,7 @@ impl<'a> Reader<'a> {
                     None => break,
                 },
                 Holding::Item(_, _, width) => {
-                    let blank = is_blank(rest);
+                    let blank = is_blank(rest.text);
                     // An item starts with one blank line at most: a blank
                     // line ends an item that holds nothing yet.
                     let nothing = held + 1 == self.open.len()
@@ -125,10 +189,10 @@ impl<'a> Reader<'a> {
                     if blank && nothing {
                         break;
                     }
-                    if run(rest, b' ') >= width {
-                        rest = &rest[width..];
+                    if rest.indent().0 >= width {
+                        rest = rest.skip(width);
                     } else if blank {
-                        rest = "";
+                        rest = rest.indent().1;
                     } else {
                         break;
                     }
@@ -141,9 +205,8 @@ impl<'a> Reader<'a> {
             // A line of a paragraph need not have the marks of what holds
             // the paragraph: if it starts no block, the paragraph goes on.
             if let Leaf::Paragraph(lines) = &mut self.leaf
-                && goes_on(rest)
+                && let Some(text) = goes_on(rest)
             {
-                let text = rest.trim_start_matches(' ');
                 lines.push(Line { no, text });
                 return Ok(());
             }
@@ -170,23 +233,24 @@ impl<'a> Reader<'a> {
                 };
                 self.push(line, kind);
             } else {
-                // The spaces that indent the first line of the block are
-                // not of its text, on any of its lines.
-                let spaces = run(rest, b' ').min(*indent);
-                if spaces < *indent && rest[spaces..].starts_with('\t') {
-                    return Err(tab(no));
-                }
-                lines.push(code_line(&rest[spaces..]));
+                // What indents the first line of the block is not of its
+                // text, on any of its lines. Of a tab that is wider than
+                // what a line loses, the columns left are spaces of the text.
+                let line = rest.skip(*indent);
+                lines.push(match line.pad {
+                    0 => Cow::Borrowed(code_line(line.text)),
+                    pad => Cow::Owned(format!("{}{}", " ".repeat(pad), line.text)),
+                });
             }
             return Ok(());
         }
-        if is_blank(rest) {
+        if is_blank(rest.text) {
             return self.close_leaf();
         }
         if let Leaf::Table(rows) = &mut self.leaf {
-            let spaces = run(rest, b' ');
-            if spaces < 4 && rest[spaces..].starts_with('|') {
-                let text = &rest[spaces..];
+            let (indent, row) = rest.indent();
+            if indent < 4 && row.text.starts_with('|') {
+                let text = row.text;
                 rows.push(Line { no, text });
                 return Ok(());
             }
@@ -198,8 +262,8 @@ impl<'a> Reader<'a> {
         loop {
             let in_paragraph = matches!(self.leaf, Leaf::Paragraph(_));
             // Up to three spaces before a block say nothing.
-            let spaces = indent_of(rest).ok_or_else(|| tab(no))?;
-            let t = &rest[spaces..];
+            let (spaces, after) = rest.indent();
+            let t = after.text;
             if spaces >= 4 {
                 // With four, the line starts no block. It is text of the
                 // paragraph that is open, and with none open it is where
@@ -208,7 +272,7 @@ impl<'a> Reader<'a> {
                     return Err(Error::new(
                         no,
                         "bad-indent",
-                        "a line indented by four spaces or more goes on with a paragraph and starts no block: there are no indented code blocks",
+                        "a line indented by four spaces or more, or by a tab, goes on with a paragraph and starts no block: there are no indented code blocks",
                     ));
                 }
                 self.text(Line { no, text: t });
@@ -301,26 +365,26 @@ impl<'a> Reader<'a> {
                 Start::Quote => {
                     self.close_leaf()?;
                     self.hold(Holding::Quote, no)?;
-                    let after = &t[1..];
-                    rest = after.strip_prefix(' ').unwrap_or(after);
-                    if !is_blank(rest) {
+                    rest = after.after(1).skip(1);
+                    if !is_blank(rest.text) {
                         continue;
                     }
                 }
                 Start::Item(mark, number, width) => {
                     self.close_leaf()?;
                     // The content of the item is as far in as the text
-                    // after the marker is, which starts one to four spaces
-                    // after it. With more spaces, or with nothing on the
-                    // line, the content starts one space after the marker.
-                    let after = &t[width.min(t.len())..];
-                    let more = match run(after, b' ') {
-                        more if more < 4 && !is_blank(after) => more,
-                        _ => 0,
+                    // after the marker is, which starts one to four columns
+                    // after it. With more, or with nothing on the line, the
+                    // content starts one column after the marker.
+                    let after = after.after(width);
+                    let (more, text) = after.indent();
+                    let (more, next) = match more {
+                        1..=4 if !text.text.is_empty() => (more, text),
+                        _ => (1, after.skip(1)),
                     };
                     self.hold(Holding::Item(mark, number, spaces + width + more), no)?;
-                    rest = &after[more..];
-                    if !is_blank(rest) {
+                    rest = next;
+                    if !is_blank(rest.text) {
                         continue;
                     }
                 }
@@ -463,39 +527,20 @@ fn joined(lines: &[Line<'_>]) -> String {
     texts.join("\n")
 }
 
-/// How many spaces indent `t`, if no tab is among what indents it.
-fn indent_of(t: &str) -> Option<usize> {
-    let spaces = run(t, b' ');
-    (!t[spaces..].starts_with('\t')).then_some(spaces)
-}
-
-/// A tab that indents a line.
-fn tab(no: usize) -> Error {
-    Error::new(
-        no,
-        "bad-indent",
-        "a tab indents this line: indentation is written with spaces",
-    )
-}
-
 /// What follows the `>` of a quote and the space after it, on a line that
 /// has the mark with no more than three spaces before it.
-fn quoted(t: &str) -> Option<&str> {
-    let spaces = run(t, b' ');
-    let after = t[spaces..].strip_prefix('>').filter(|_| spaces < 4)?;
-    Some(after.strip_prefix(' ').unwrap_or(after))
+fn quoted(rest: Rest<'_>) -> Option<Rest<'_>> {
+    let (indent, mark) = rest.indent();
+    (indent < 4 && mark.text.starts_with('>')).then(|| mark.after(1).skip(1))
 }
 
-/// Whether a line that lacks the marks of an open block goes on with the
-/// paragraph in it: one that is not blank and starts no block. Indented by
-/// four spaces or more, a line starts none.
-fn goes_on(t: &str) -> bool {
-    match indent_of(t) {
-        Some(spaces) if !is_blank(t) => {
-            spaces >= 4 || matches!(start_of(&t[spaces..], false), Start::Paragraph)
-        }
-        _ => false,
-    }
+/// The text of a line that lacks the marks of an open block, if the line
+/// goes on with the paragraph in it: one that is not blank and starts no
+/// block. Indented by four columns or more, a line starts none.
+fn goes_on(rest: Rest<'_>) -> Option<&str> {
+    let (indent, Rest { text, .. }) = rest.indent();
+    let on = !text.is_empty() && (indent >= 4 || matches!(start_of(text, false), Start::Paragraph));
+    on.then_some(text)
 }
 
 /// Decides what a line starts that is not blank and has no indentation.
@@ -526,7 +571,7 @@ fn start_of(t: &str, in_paragraph: bool) -> Start<'_> {
         return Start::Quote;
     }
     if let Some((mark, number, width)) = list_marker(t) {
-        let empty = is_blank(&t[width.min(t.len())..]);
+        let empty = is_blank(&t[width..]);
         if !in_paragraph || !empty && number.is_none_or(|n| n == 1) {
             return Start::Item(mark, number, width);
         }
@@ -594,10 +639,10 @@ fn fence_open(t: &str) -> Option<(u8, usize, &str)> {
 
 /// A line that closes a code block opened by `n` of `ch`: at least as many
 /// of them, with no more than three spaces before them and nothing else.
-fn is_closer(t: &str, ch: u8, n: usize) -> bool {
-    let spaces = run(t, b' ');
-    let t = t[spaces..].trim_end();
-    spaces < 4 && t.len() >= n && run(t, ch) == t.len()
+fn is_closer(rest: Rest<'_>, ch: u8, n: usize) -> bool {
+    let (indent, Rest { text, .. }) = rest.indent();
+    let t = text.trim_end();
+    indent < 4 && t.len() >= n && run(t, ch) == t.len()
 }
 
 /// The level of a heading and what follows its hashes: a space or a tab
@@ -640,20 +685,24 @@ fn directive_head(rest: &str) -> Option<(String, Attrs)> {
     Some((name.to_string(), attrs))
 }
 
-/// A list marker at the start of `t`: its character, which is the one after
-/// the digits if it has a number, the number, and its width. Items are of
-/// one list as long as their markers have the same character.
+/// A list marker at the start of `t`, which a space, a tab or the end of
+/// the line follows: its character, which is the one after the digits if it
+/// has a number, the number, and its width. Items are of one list as long as
+/// their markers have the same character.
 fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
     let b = t.as_bytes();
-    if let [mark @ (b'-' | b'*' | b'+')] | [mark @ (b'-' | b'*' | b'+'), b' ', ..] = b {
-        return Some((*mark, None, 2));
+    let ends = |at: usize| matches!(b.get(at), None | Some(b' ' | b'\t'));
+    if let Some(mark @ (b'-' | b'*' | b'+')) = b.first()
+        && ends(1)
+    {
+        return Some((*mark, None, 1));
     }
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-    let rest = &t[digits..];
-    if let [mark @ (b'.' | b')')] | [mark @ (b'.' | b')'), b' ', ..] = rest.as_bytes()
+    if let Some(mark @ (b'.' | b')')) = b.get(digits)
         && (1..=9).contains(&digits)
+        && ends(digits + 1)
     {
-        return Some((*mark, t[..digits].parse().ok(), digits + 2));
+        return Some((*mark, t[..digits].parse().ok(), digits + 1));
     }
     None
 }
@@ -1368,6 +1417,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_reaches_the_next_column_that_is_a_multiple_of_four() {
+        // A tab at the start of a line is four columns of indentation.
+        assert_eq!(kinds("  - a\n\n\tb"), kinds("  - a\n\n    b"));
+        assert_eq!(kinds("a\n\t# b"), kinds("a\n    # b"));
+        // Each block takes of a tab the columns that are its own.
+        assert_eq!(
+            kinds(" - a\n   - b\n\t - c"),
+            kinds(" - a\n   - b\n     - c")
+        );
+        // After a marker and after `>`, a tab is the spaces to its column.
+        assert_eq!(kinds("-\ta\n\n\tb"), kinds("-   a\n\n    b"));
+        assert_eq!(kinds("1.\ta\n\n\tb"), kinds("1.  a\n\n    b"));
+        assert_eq!(kinds(">\ta\n>\t# b"), kinds("> a\n> # b"));
+        assert_eq!(kinds(">\t- a\n>\t  b"), kinds("> - a\n>   b"));
+        // In a code block, what is left of a tab is spaces of the text, and
+        // a tab that is whole stays a tab.
+        let code = |text: &str| BlockKind::Code {
+            info: String::new(),
+            text: text.to_string(),
+        };
+        let list = BlockKind::List {
+            start: None,
+            items: vec![vec![block(1, code("  a\n\tb\nc\td"))]],
+        };
+        assert_eq!(kinds("- ```\n\ta\n  \tb\n  c\td\n  ```"), [list]);
+        assert_eq!(
+            kinds("  ```\n\ta\n \tb\n\t```\n```"),
+            [code("  a\n  b\n  ```")]
+        );
+    }
+
+    #[test]
     fn quotes() {
         assert_eq!(
             kinds("> # Q\n>\n> text\n\nafter"),
@@ -1575,8 +1656,10 @@ mod tests {
         assert_eq!(code_of("- a\n\n      b"), ("bad-indent", 3));
         assert_eq!(code_of("-     five spaces"), ("bad-indent", 1));
         assert_eq!(code_of("\ta"), ("bad-indent", 1));
-        assert_eq!(code_of("a\n \tb"), ("bad-indent", 2));
-        assert_eq!(code_of("  ```\n\ta\n```"), ("bad-indent", 2));
+        assert_eq!(code_of("  \ta"), ("bad-indent", 1));
+        assert_eq!(code_of("-\t\ta"), ("bad-indent", 1));
+        assert_eq!(code_of(">\t\ta"), ("bad-indent", 1));
+        assert_eq!(code_of("- a\n\n\t\tb"), ("bad-indent", 3));
         assert_eq!(code_of("| a | b |\n|---|\n"), ("bad-table", 1));
         assert_eq!(code_of("| a |\n|---|\n| 1 | 2 |"), ("bad-table", 3));
         assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));

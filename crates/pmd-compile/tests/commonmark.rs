@@ -359,7 +359,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 40] = [
+const PIECES: [&str; 44] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -398,6 +398,10 @@ const PIECES: [&str; 40] = [
     "  ```\n  code\n    more\n ```",
     "a line\n      and one far in\n    # no heading",
     "   ---",
+    "-\tan item after a tab\n\n\tand more of it",
+    ">\ta quote after a tab\n>\t- an item",
+    "\tfar in after a tab",
+    "- ```\n\tcode after a tab\n  ```",
     " | a |\n  |---|\n   | 1 |",
     "",
 ];

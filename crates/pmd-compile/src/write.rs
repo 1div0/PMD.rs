@@ -619,13 +619,15 @@ fn guarded(line: &str) -> String {
     let numbered = (1..=9).contains(&digits)
         && matches!(
             &line.as_bytes()[digits..],
-            [b'.' | b')'] | [b'.' | b')', b' ', ..]
+            [b'.' | b')'] | [b'.' | b')', b' ' | b'\t', ..]
         );
     let after = &line[hashes..];
     let first = (1..=6).contains(&hashes) && (after.is_empty() || after.starts_with([' ', '\t']))
         || line.starts_with(['>', '|'])
         || line.starts_with("+ ")
         || line.starts_with("- ")
+        || line.starts_with("+\t")
+        || line.starts_with("-\t")
         || line == "+"
         || line == "-"
         || rule
