@@ -66,11 +66,14 @@ fn flush(out: &mut String, text: &mut String) {
 }
 
 /// What a CommonMark reader makes of `markdown`, written so that it can be
-/// compared with [`outline`]: the blocks, the inlines and the text, without
-/// what a tree of PMD does not hold, which is the title of a link.
+/// compared with [`outline`]: the blocks, the inlines and the text. The
+/// alternative text of an image is the text of what the image holds, which is
+/// what a tree of PMD has for it.
 fn commonmark(markdown: &str) -> String {
     let mut out = String::new();
     let mut text = String::new();
+    // How deep in an image the events are: 1 straight in it, 0 outside.
+    let mut image = 0usize;
     // What is open: whether it is a list item, and whether a paragraph was
     // opened for it. A CommonMark reader gives the text of an item of a tight
     // list with no paragraph around it, and a tree of PMD has one.
@@ -112,6 +115,9 @@ fn commonmark(markdown: &str) -> String {
         match event {
             Event::Text(part) => text.push_str(&part),
             Event::SoftBreak => text.push('\n'),
+            Event::Code(part) if image > 0 => text.push_str(&part),
+            Event::Start(_) if image > 0 => image += 1,
+            Event::End(_) if image > 1 => image -= 1,
             Event::Code(part) => {
                 flush(&mut out, &mut text);
                 write!(out, "c{} ", quoted(&part)).unwrap();
@@ -160,12 +166,14 @@ fn commonmark(markdown: &str) -> String {
                         dest_url, title, ..
                     } => {
                         write!(out, "img({})[ ", titled(&dest_url, &title)).unwrap();
+                        image = 1;
                     }
                     other => write!(out, "other({other:?})[ ").unwrap(),
                 }
                 open.push((item, false));
             }
             Event::End(_) => {
+                image = 0;
                 flush(&mut out, &mut text);
                 open.pop();
                 out.push_str("] ");
