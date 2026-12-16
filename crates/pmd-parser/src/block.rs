@@ -198,7 +198,8 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
 }
 
 /// Decides what the non-blank line `i` starts. Inside a paragraph, an ordered
-/// list interrupts only when it starts at 1, so "1986. A year" stays text.
+/// list interrupts only when it starts at 1, so "1986. A year" stays text, and
+/// an item with nothing after its marker does not interrupt at all.
 fn classify<'a>(
     lines: &[Line<'a>],
     i: usize,
@@ -242,10 +243,11 @@ fn classify<'a>(
             "list items start with `- `; escape the first character with `\\` to write it literally",
         ));
     }
-    match list_marker(t) {
-        Some((None, _)) => return Ok(Start::List),
-        Some((Some(n), _)) if !in_paragraph || n == 1 => return Ok(Start::List),
-        _ => {}
+    if let Some((number, width)) = list_marker(t) {
+        let empty = t.len() <= width;
+        if !in_paragraph || !empty && number.is_none_or(|n| n == 1) {
+            return Ok(Start::List);
+        }
     }
     if starts_table(lines, i, none) {
         return Ok(Start::Table);
@@ -642,6 +644,28 @@ mod tests {
                     items: vec![vec![block(5, para("A great year"))]]
                 },
                 BlockKind::Paragraph(vec![t("for music"), Inline::SoftBreak, t("2. still text")]),
+            ]
+        );
+        // An item with nothing in it does not interrupt a paragraph.
+        let lines = vec![
+            t("text"),
+            Inline::SoftBreak,
+            t("-"),
+            Inline::SoftBreak,
+            t("1."),
+        ];
+        assert_eq!(kinds("text\n-\n1."), [BlockKind::Paragraph(lines)]);
+        assert_eq!(
+            kinds("-\n1."),
+            [
+                BlockKind::List {
+                    start: None,
+                    items: vec![vec![]]
+                },
+                BlockKind::List {
+                    start: Some(1),
+                    items: vec![vec![]]
+                },
             ]
         );
     }
