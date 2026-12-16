@@ -25,16 +25,16 @@ pub fn body(blocks: &[Block]) -> Result<String, Unwritable> {
         reason,
     };
     let mut texts: Vec<String> = Vec::with_capacity(blocks.len());
-    let bullets = bullets(blocks);
+    let marks = marks(blocks);
     for (index, block) in blocks.iter().enumerate() {
         let one = std::slice::from_ref(block);
         let mut lines = Vec::new();
-        block_lines(block, false, bullets[index], &mut lines);
+        block_lines(block, false, marks[index], &mut lines);
         let text = lines.join("\n");
         if let Err(invalid) = reading(&text, one) {
             return Err(refused(block, reason(block, invalid)));
         }
-        // Two numbered lists with a blank line between them are one list.
+        // Two blocks can be read as one, as two lists with one mark are.
         if let Some(before) = texts.last()
             && !reads_as(&format!("{before}\n\n{text}"), &blocks[index - 1..=index])
         {
@@ -190,38 +190,43 @@ struct Place {
     heading: bool,
 }
 
-/// The bullet that each block has if it is a bulleted list: a hyphen, or an
-/// asterisk straight after a list with hyphens, which would otherwise go on
-/// in it.
-fn bullets(blocks: &[Block]) -> Vec<char> {
+/// The mark that each block has if it is a list. A bulleted list has a
+/// hyphen, or an asterisk straight after a list with hyphens, which would
+/// otherwise go on in it. In the same way a numbered list has a full stop
+/// after its numbers, or a parenthesis.
+fn marks(blocks: &[Block]) -> Vec<char> {
     let mut before = None;
-    let bullet = |block: &Block| {
-        let bulleted = matches!(block.kind, BlockKind::List { start: None, .. });
-        let bullet = if bulleted && before == Some('-') {
-            '*'
-        } else {
-            '-'
+    let mark = |block: &Block| {
+        let BlockKind::List { start, .. } = &block.kind else {
+            before = None;
+            return '-';
         };
-        before = bulleted.then_some(bullet);
-        bullet
+        let mark = match (start, before) {
+            (None, Some('-')) => '*',
+            (None, _) => '-',
+            (Some(_), Some('.')) => ')',
+            (Some(_), _) => '.',
+        };
+        before = Some(mark);
+        mark
     };
-    blocks.iter().map(bullet).collect()
+    blocks.iter().map(mark).collect()
 }
 
 /// The lines of `blocks`, with a blank line between two blocks. `joins`
 /// is set in a `table` directive, where `<` and `^` join cells.
 fn blocks_of(blocks: &[Block], joins: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    for (index, (block, bullet)) in blocks.iter().zip(bullets(blocks)).enumerate() {
+    for (index, (block, mark)) in blocks.iter().zip(marks(blocks)).enumerate() {
         if index > 0 {
             lines.push(String::new());
         }
-        block_lines(block, joins, bullet, &mut lines);
+        block_lines(block, joins, mark, &mut lines);
     }
     lines
 }
 
-fn block_lines(block: &Block, joins: bool, bullet: char, lines: &mut Vec<String>) {
+fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) {
     match &block.kind {
         BlockKind::Heading {
             level,
@@ -284,7 +289,7 @@ fn block_lines(block: &Block, joins: bool, bullet: char, lines: &mut Vec<String>
             };
             lines.extend(inner.into_iter().map(quoted));
         }
-        BlockKind::List { start, items } => list(*start, items, bullet, lines),
+        BlockKind::List { start, items } => list(*start, items, mark, lines),
         BlockKind::Table { align, head, rows } => {
             lines.extend(head.iter().map(|row| row_line(row, joins)));
             let marks = align.iter().map(|align| match align {
@@ -318,7 +323,7 @@ fn block_lines(block: &Block, joins: bool, bullet: char, lines: &mut Vec<String>
     }
 }
 
-fn list(start: Option<u64>, items: &[Vec<Block>], bullet: char, lines: &mut Vec<String>) {
+fn list(start: Option<u64>, items: &[Vec<Block>], mark: char, lines: &mut Vec<String>) {
     // A paragraph, or a paragraph and the list under it.
     let short = |item: &Vec<Block>| {
         matches!(
@@ -339,8 +344,8 @@ fn list(start: Option<u64>, items: &[Vec<Block>], bullet: char, lines: &mut Vec<
             lines.push(String::new());
         }
         let marker = match start {
-            Some(first) => format!("{}. ", first.saturating_add(index as u64)),
-            None => format!("{bullet} "),
+            Some(first) => format!("{}{mark} ", first.saturating_add(index as u64)),
+            None => format!("{mark} "),
         };
         let inner = if tight {
             let each = item
@@ -504,8 +509,11 @@ fn guarded(line: &str) -> String {
     let mut marks = line.bytes().filter(|b| !matches!(b, b' ' | b'\t'));
     let mark = marks.next().filter(|b| matches!(b, b'-' | b'*' | b'_'));
     let rule = mark.is_some_and(|mark| marks.clone().all(|b| b == mark) && marks.count() >= 2);
-    let numbered =
-        (1..=9).contains(&digits) && (line[digits..].starts_with(". ") || &line[digits..] == ".");
+    let numbered = (1..=9).contains(&digits)
+        && matches!(
+            &line.as_bytes()[digits..],
+            [b'.' | b')'] | [b'.' | b')', b' ', ..]
+        );
     let after = &line[hashes..];
     let first = (1..=6).contains(&hashes) && (after.is_empty() || after.starts_with([' ', '\t']))
         || line.starts_with(['>', '|'])

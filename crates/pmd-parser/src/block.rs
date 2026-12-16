@@ -374,8 +374,10 @@ fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
     }
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
     let rest = &t[digits..];
-    if (1..=9).contains(&digits) && (rest.starts_with(". ") || rest == ".") {
-        return Some((b'.', t[..digits].parse().ok(), digits + 2));
+    if let [mark @ (b'.' | b')')] | [mark @ (b'.' | b')'), b' ', ..] = rest.as_bytes()
+        && (1..=9).contains(&digits)
+    {
+        return Some((*mark, t[..digits].parse().ok(), digits + 2));
     }
     None
 }
@@ -749,6 +751,19 @@ mod tests {
             ]
         );
         assert_eq!(kinds("text\n* a"), [para("text"), list(&[(2, "a")])]);
+        // So does the other mark after a number.
+        let numbered = |start: u64, line: usize, text: &str| BlockKind::List {
+            start: Some(start),
+            items: vec![vec![block(line, para(text))]],
+        };
+        assert_eq!(
+            kinds("1. a\n2) b\n\n3. c"),
+            [
+                numbered(1, 1, "a"),
+                numbered(2, 2, "b"),
+                numbered(3, 4, "c")
+            ]
+        );
         // With no space after it, an asterisk or a plus sign is text.
         assert_eq!(
             kinds("*a* and\n+1"),

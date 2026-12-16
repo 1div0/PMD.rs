@@ -77,6 +77,8 @@ fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
         ("-5 degrees", "-5 degrees"),
         ("+ no list", r"\+ no list"),
         ("1986. A year", r"1986\. A year"),
+        ("1986) A year", r"1986\) A year"),
+        ("(1986) A year", "(1986) A year"),
         ("3.14 is near", "3.14 is near"),
         ("---", r"\---"),
         ("-----", r"\-----"),
@@ -335,17 +337,16 @@ fn tidying_makes_a_tree_that_can_be_written() {
     }
     // Nothing is left of a paragraph of spaces.
     assert!(tidy(vec![paragraph(vec![text("  "), Inline::SoftBreak])]).is_empty());
-    // Two numbered lists that follow each other are one list.
+    // Two lists that follow each other stay two, each with a mark of its own.
     let list = |start: Option<u64>, word: &str| {
         block(BlockKind::List {
             start,
             items: vec![vec![paragraph(vec![text(word)])]],
         })
     };
-    let numbered = vec![list(Some(1), "a"), list(Some(1), "b")];
-    assert_eq!(body(&tidy(numbered.clone())).unwrap(), "1. a\n2. b");
-    assert!(body(&numbered).is_err());
-    // Two bulleted lists stay two, each with a bullet of its own.
+    let numbered = vec![list(Some(1), "a"), list(Some(1), "b"), list(Some(4), "c")];
+    assert_eq!(tidy(numbered.clone()), numbered);
+    assert_eq!(body(&numbered).unwrap(), "1. a\n\n1) b\n\n4. c");
     let bulleted = vec![list(None, "a"), list(None, "b"), list(None, "c")];
     assert_eq!(tidy(bulleted.clone()), bulleted);
     assert_eq!(body(&bulleted).unwrap(), "- a\n\n* b\n\n- c");
