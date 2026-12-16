@@ -13,223 +13,402 @@ struct Line<'a> {
     text: &'a str,
 }
 
-/// What a non-blank line starts.
+/// What a line that is not blank starts.
 enum Start<'a> {
     /// The character of a code block's fence, how many open it, and its info string.
     Fence(u8, usize, &'a str),
+    /// A line of this many colons: the first or the last of a directive.
     Container(usize),
     Leaf(String, Attrs),
     Heading(u8, &'a str),
     Rule,
     Quote,
-    List,
-    Table,
+    /// A list item: the mark of its list, its number, and the width of its marker.
+    Item(u8, Option<u64>, usize),
     Paragraph,
 }
 
+/// A block that holds blocks and is still open.
+struct Holder {
+    kind: Holding,
+    /// The line it starts on.
+    line: usize,
+    blocks: Vec<Block>,
+    /// The mark of the list that the last of `blocks` is, while an item can
+    /// still join it.
+    list: Option<u8>,
+}
+
+enum Holding {
+    Body,
+    Quote,
+    /// A list item: the mark of its list, the number it is written with, and
+    /// by how many spaces its content is indented.
+    Item(u8, Option<u64>, usize),
+    Directive(String, Attrs),
+}
+
+/// The block that the lines go to, which holds no blocks.
+#[derive(Default)]
+enum Leaf<'a> {
+    #[default]
+    None,
+    /// The lines of a paragraph, as they are after the marks of what holds it.
+    Paragraph(Vec<Line<'a>>),
+    Code {
+        line: usize,
+        fence: (u8, usize),
+        info: &'a str,
+        lines: Vec<&'a str>,
+    },
+    /// The rows of a table, the delimiter row among them.
+    Table(Vec<Line<'a>>),
+}
+
+/// Reads a body one line after another. `open` is the blocks that hold the
+/// next line, the body first and the innermost last, and `leaf` is the
+/// block of the innermost that is still taking lines.
+struct Reader<'a> {
+    open: Vec<Holder>,
+    leaf: Leaf<'a>,
+}
+
 pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>, Error> {
-    if content.is_empty() {
-        return Ok(Vec::new());
+    let mut reader = Reader {
+        open: vec![Holder {
+            kind: Holding::Body,
+            line: first_line,
+            blocks: Vec::new(),
+            list: None,
+        }],
+        leaf: Leaf::None,
+    };
+    if !content.is_empty() {
+        for (i, text) in content.split('\n').enumerate() {
+            reader.line(Line {
+                no: first_line + i,
+                text,
+            })?;
+        }
     }
-    let lines: Vec<Line<'_>> = content
-        .split('\n')
-        .enumerate()
-        .map(|(i, text)| Line {
-            no: first_line + i,
-            text,
-        })
-        .collect();
-    parse_blocks(&lines, 0)
+    reader.close_to(1)?;
+    reader.close_leaf()?;
+    Ok(reader
+        .open
+        .pop()
+        .map(|body| body.blocks)
+        .unwrap_or_default())
 }
 
-/// A stretch of lines in which no table starts, so that looking ahead for a
-/// delimiter row from each of them in turn is not done twice.
-type NoTable = std::cell::Cell<(usize, usize)>;
-
-/// Whether line `i` is the first header row of a table: it starts with a
-/// pipe, and so does every line after it down to a delimiter row.
-fn starts_table(lines: &[Line<'_>], i: usize, none: &NoTable) -> bool {
-    let (from, to) = none.get();
-    if !lines[i].text.starts_with('|') || (from..to).contains(&i) {
-        return false;
-    }
-    let mut j = i + 1;
-    while j < lines.len() && lines[j].text.starts_with('|') {
-        if delimiter_row(lines[j].text).is_some() {
-            return true;
+impl<'a> Reader<'a> {
+    /// Reads one line.
+    fn line(&mut self, Line { no, text }: Line<'a>) -> Result<(), Error> {
+        // The open blocks that the line goes on, the body among them, and
+        // what is left of the line after their marks.
+        let mut rest = text;
+        let mut held = 1;
+        while held < self.open.len() {
+            match self.open[held].kind {
+                Holding::Quote => match rest.strip_prefix('>') {
+                    Some(after) => rest = after.strip_prefix(' ').unwrap_or(after),
+                    None => break,
+                },
+                Holding::Item(_, _, width) => {
+                    if indented(rest, width) {
+                        rest = &rest[width..];
+                    } else if is_blank(rest) {
+                        rest = "";
+                    } else {
+                        break;
+                    }
+                }
+                Holding::Directive(..) | Holding::Body => {}
+            }
+            held += 1;
         }
-        j += 1;
-    }
-    none.set((i, j));
-    false
-}
+        self.close_to(held)?;
 
-fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
-    if depth > MAX_DEPTH {
-        let line = lines.first().map_or(1, |l| l.no);
-        return Err(Error::new(
-            line,
-            "too-deep",
-            format!("blocks are nested more than {MAX_DEPTH} levels deep"),
-        ));
-    }
-    let none = NoTable::default();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let Line { no, text } = lines[i];
-        if is_blank(text) {
-            i += 1;
-            continue;
-        }
-        let kind = match classify(lines, i, false, &none)? {
-            Start::Fence(ch, n, info) => {
-                let close = (i + 1..lines.len())
-                    .find(|&j| is_closer(lines[j].text, ch, n))
-                    .ok_or_else(|| {
-                        Error::new(no, "unclosed-fence", "code block is never closed")
-                    })?;
-                let code = lines[i + 1..close]
-                    .iter()
-                    .map(|l| code_line(l.text))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                i = close + 1;
-                BlockKind::Code {
+        if let Leaf::Code { fence, lines, .. } = &mut self.leaf {
+            if is_closer(rest, fence.0, fence.1) {
+                let Leaf::Code {
+                    line, info, lines, ..
+                } = std::mem::take(&mut self.leaf)
+                else {
+                    unreachable!()
+                };
+                let kind = BlockKind::Code {
                     info: unescaped(info),
-                    text: code,
-                }
+                    text: lines.join("\n"),
+                };
+                self.push(line, kind);
+            } else {
+                lines.push(code_line(rest));
             }
-            Start::Container(n) => {
-                if text[n..].trim().is_empty() {
-                    return Err(Error::new(
-                        no,
-                        "bad-directive",
-                        "this line closes a directive, but none is open",
-                    ));
-                }
-                let (name, attrs) = directive_head(&text[n..]).ok_or_else(|| {
-                    Error::new(no, "bad-directive", "expected `::: name {attributes}`")
-                })?;
-                let close = find_directive_close(lines, i + 1).ok_or_else(|| {
-                    Error::new(
-                        no,
-                        "unclosed-directive",
-                        format!("`{name}` directive is never closed"),
-                    )
-                })?;
-                let mut children = parse_blocks(&lines[i + 1..close], depth + 1)?;
-                if name == "table" {
-                    children.iter_mut().for_each(join_cells);
-                }
-                i = close + 1;
-                BlockKind::Directive {
-                    name,
-                    attrs,
-                    children,
-                }
+            return Ok(());
+        }
+        if is_blank(rest) {
+            return self.close_leaf();
+        }
+        if let Leaf::Table(rows) = &mut self.leaf {
+            if rest.starts_with('|') {
+                rows.push(Line { no, text: rest });
+                return Ok(());
             }
-            Start::Leaf(name, attrs) => {
-                i += 1;
-                BlockKind::Directive {
-                    name,
-                    attrs,
-                    children: Vec::new(),
-                }
-            }
-            Start::Heading(level, rest) => {
-                let (content, attrs) = split_trailing_attrs(rest);
-                let content = without_closing(content);
-                i += 1;
-                BlockKind::Heading {
+            self.close_leaf()?;
+        }
+
+        // What the line starts. A quote and a list item start on the line
+        // what the rest of it starts.
+        loop {
+            let in_paragraph = matches!(self.leaf, Leaf::Paragraph(_));
+            if in_paragraph && let Some(level) = underline(rest) {
+                // A line of `=` or of `-` under the text makes it a heading.
+                let Leaf::Paragraph(lines) = std::mem::take(&mut self.leaf) else {
+                    unreachable!()
+                };
+                let text = joined(&lines);
+                let (content, attrs) = split_trailing_attrs(text.trim_end());
+                let kind = BlockKind::Heading {
                     level,
                     attrs,
                     content: parse_inlines(content),
+                };
+                self.push(lines[0].no, kind);
+                return Ok(());
+            }
+            match start_of(rest, in_paragraph, no)? {
+                Start::Fence(ch, n, info) => {
+                    self.close_leaf()?;
+                    self.leaf = Leaf::Code {
+                        line: no,
+                        fence: (ch, n),
+                        info,
+                        lines: Vec::new(),
+                    };
                 }
-            }
-            Start::Rule => {
-                i += 1;
-                BlockKind::Rule
-            }
-            Start::Quote => {
-                let end = (i..lines.len())
-                    .find(|&j| !lines[j].text.starts_with('>'))
-                    .unwrap_or(lines.len());
-                let inner: Vec<Line<'_>> = lines[i..end]
-                    .iter()
-                    .map(|l| {
-                        let rest = &l.text[1..];
-                        Line {
-                            no: l.no,
-                            text: rest.strip_prefix(' ').unwrap_or(rest),
-                        }
-                    })
-                    .collect();
-                i = end;
-                BlockKind::Quote(parse_blocks(&inner, depth + 1)?)
-            }
-            Start::List => {
-                let (kind, next) = parse_list(lines, i, depth)?;
-                i = next;
-                kind
-            }
-            Start::Table => {
-                let (kind, next) = parse_table(lines, i)?;
-                i = next;
-                kind
-            }
-            Start::Paragraph => {
-                // A line of `=` or of `-` under the text makes it a heading.
-                let mut end = i + 1;
-                let mut level = None;
-                while end < lines.len() && !is_blank(lines[end].text) && level.is_none() {
-                    level = underline(lines[end].text);
-                    if level.is_none()
-                        && !matches!(classify(lines, end, true, &none)?, Start::Paragraph)
-                    {
-                        break;
+                Start::Container(n) if rest[n..].trim().is_empty() => {
+                    self.close_leaf()?;
+                    let closed = self
+                        .open
+                        .pop_if(|top| matches!(top.kind, Holding::Directive(..)));
+                    let Some(Holder {
+                        kind: Holding::Directive(name, attrs),
+                        line,
+                        blocks: mut children,
+                        ..
+                    }) = closed
+                    else {
+                        return Err(Error::new(
+                            no,
+                            "bad-directive",
+                            "this line closes a directive, but none is open",
+                        ));
+                    };
+                    if name == "table" {
+                        children.iter_mut().for_each(join_cells);
                     }
-                    end += usize::from(level.is_none());
+                    let kind = BlockKind::Directive {
+                        name,
+                        attrs,
+                        children,
+                    };
+                    self.push(line, kind);
                 }
-                // The spaces that end a line stay, but for the last line:
-                // two or more of them before a line end are a hard break.
-                let para = lines[i..end]
-                    .iter()
-                    .map(|l| l.text)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                match level {
-                    Some(level) => {
-                        i = end + 1;
-                        let (content, attrs) = split_trailing_attrs(para.trim_end());
-                        BlockKind::Heading {
-                            level,
-                            attrs,
-                            content: parse_inlines(content),
-                        }
-                    }
-                    None => {
-                        i = end;
-                        BlockKind::Paragraph(parse_inlines(para.trim_end()))
+                Start::Container(n) => {
+                    let (name, attrs) = directive_head(&rest[n..]).ok_or_else(|| {
+                        Error::new(no, "bad-directive", "expected `::: name {attributes}`")
+                    })?;
+                    self.close_leaf()?;
+                    self.hold(Holding::Directive(name, attrs), no)?;
+                }
+                Start::Leaf(name, attrs) => {
+                    self.close_leaf()?;
+                    let kind = BlockKind::Directive {
+                        name,
+                        attrs,
+                        children: Vec::new(),
+                    };
+                    self.push(no, kind);
+                }
+                Start::Heading(level, text) => {
+                    self.close_leaf()?;
+                    let (content, attrs) = split_trailing_attrs(text);
+                    let kind = BlockKind::Heading {
+                        level,
+                        attrs,
+                        content: parse_inlines(without_closing(content)),
+                    };
+                    self.push(no, kind);
+                }
+                Start::Rule => {
+                    self.close_leaf()?;
+                    self.push(no, BlockKind::Rule);
+                }
+                Start::Quote => {
+                    self.close_leaf()?;
+                    self.hold(Holding::Quote, no)?;
+                    let after = &rest[1..];
+                    rest = after.strip_prefix(' ').unwrap_or(after);
+                    if !is_blank(rest) {
+                        continue;
                     }
                 }
+                Start::Item(mark, number, width) => {
+                    self.close_leaf()?;
+                    self.hold(Holding::Item(mark, number, width), no)?;
+                    rest = &rest[width.min(rest.len())..];
+                    if !is_blank(rest) {
+                        continue;
+                    }
+                }
+                Start::Paragraph => self.text(Line { no, text: rest }),
             }
-        };
-        out.push(Block { line: no, kind });
+            return Ok(());
+        }
     }
-    Ok(out)
+
+    /// Adds a line of text to the paragraph that is open, or opens one. A
+    /// delimiter row under lines that all start with a pipe makes a table of
+    /// them, and what the paragraph has above them stays a paragraph.
+    fn text(&mut self, line: Line<'a>) {
+        let Leaf::Paragraph(lines) = &mut self.leaf else {
+            self.leaf = Leaf::Paragraph(vec![line]);
+            return;
+        };
+        lines.push(line);
+        let piped = |line: &&Line<'_>| line.text.starts_with('|');
+        if !piped(&&line) || delimiter_row(line.text).is_none() {
+            return;
+        }
+        // The rows above it: looked for once, since they end in a table.
+        let above = lines.iter().rev().skip(1).take_while(piped).count();
+        if above > 0 {
+            let rows = lines.split_off(lines.len() - above - 1);
+            if !lines.is_empty() {
+                let lines = std::mem::take(lines);
+                self.paragraph(&lines);
+            }
+            self.leaf = Leaf::Table(rows);
+        }
+    }
+
+    /// Adds a block to the innermost open block.
+    fn push(&mut self, line: usize, kind: BlockKind) {
+        if let Some(top) = self.open.last_mut() {
+            top.blocks.push(Block { line, kind });
+            top.list = None;
+        }
+    }
+
+    fn paragraph(&mut self, lines: &[Line<'a>]) {
+        let text = joined(lines);
+        // The spaces that end a line stay, but for the last line: two or
+        // more of them before a line end are a hard break.
+        let kind = BlockKind::Paragraph(parse_inlines(text.trim_end()));
+        self.push(lines[0].no, kind);
+    }
+
+    /// Opens a block that holds blocks.
+    fn hold(&mut self, kind: Holding, line: usize) -> Result<(), Error> {
+        if self.open.len() > MAX_DEPTH {
+            return Err(Error::new(
+                line,
+                "too-deep",
+                format!("blocks are nested more than {MAX_DEPTH} levels deep"),
+            ));
+        }
+        self.open.push(Holder {
+            kind,
+            line,
+            blocks: Vec::new(),
+            list: None,
+        });
+        Ok(())
+    }
+
+    /// Ends the block that is taking lines. A code block ends only with its
+    /// closing line, so ending one here is an error.
+    fn close_leaf(&mut self) -> Result<(), Error> {
+        match std::mem::take(&mut self.leaf) {
+            Leaf::None => {}
+            Leaf::Paragraph(lines) => self.paragraph(&lines),
+            Leaf::Code { line, .. } => {
+                return Err(Error::new(
+                    line,
+                    "unclosed-fence",
+                    "code block is never closed",
+                ));
+            }
+            Leaf::Table(rows) => {
+                let (kind, _) = parse_table(&rows, 0)?;
+                self.push(rows[0].no, kind);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the open blocks beyond the first `held`. A directive ends only
+    /// with its closing line, so ending one here is an error.
+    fn close_to(&mut self, held: usize) -> Result<(), Error> {
+        while self.open.len() > held.max(1) {
+            self.close_leaf()?;
+            let Some(Holder {
+                kind, line, blocks, ..
+            }) = self.open.pop()
+            else {
+                break;
+            };
+            match kind {
+                Holding::Body => {}
+                Holding::Quote => self.push(line, BlockKind::Quote(blocks)),
+                Holding::Item(mark, start, _) => {
+                    let Some(top) = self.open.last_mut() else {
+                        break;
+                    };
+                    // Items are of one list as long as their marks are the same.
+                    match top.blocks.last_mut() {
+                        Some(Block {
+                            kind: BlockKind::List { items, .. },
+                            ..
+                        }) if top.list == Some(mark) => items.push(blocks),
+                        _ => {
+                            let items = vec![blocks];
+                            top.blocks.push(Block {
+                                line,
+                                kind: BlockKind::List { start, items },
+                            });
+                            top.list = Some(mark);
+                        }
+                    }
+                }
+                Holding::Directive(name, _) => {
+                    return Err(Error::new(
+                        line,
+                        "unclosed-directive",
+                        format!("`{name}` directive is never closed"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Decides what the non-blank line `i` starts. Inside a paragraph, an ordered
-/// list interrupts only when it starts at 1, so "1986. A year" stays text, and
-/// an item with nothing after its marker does not interrupt at all.
-fn classify<'a>(
-    lines: &[Line<'a>],
-    i: usize,
-    in_paragraph: bool,
-    none: &NoTable,
-) -> Result<Start<'a>, Error> {
-    let Line { no, text: t } = lines[i];
+/// The lines of a paragraph as one text.
+fn joined(lines: &[Line<'_>]) -> String {
+    let texts: Vec<&str> = lines.iter().map(|line| line.text).collect();
+    texts.join("\n")
+}
+
+/// Whether `t` starts with `width` spaces and has more after them.
+fn indented(t: &str, width: usize) -> bool {
+    t.len() > width && t.as_bytes()[..width].iter().all(|&b| b == b' ')
+}
+
+/// Decides what a line that is not blank starts. Inside a paragraph, an
+/// ordered list interrupts only when it starts at 1, so "1986. A year" stays
+/// text, and an item with nothing after its marker does not interrupt at all.
+fn start_of(t: &str, in_paragraph: bool, no: usize) -> Result<Start<'_>, Error> {
     if t.starts_with([' ', '\t']) {
         return Err(Error::new(
             no,
@@ -259,14 +438,11 @@ fn classify<'a>(
     if t.starts_with('>') {
         return Ok(Start::Quote);
     }
-    if let Some((_, number, width)) = list_marker(t) {
+    if let Some((mark, number, width)) = list_marker(t) {
         let empty = t.len() <= width;
         if !in_paragraph || !empty && number.is_none_or(|n| n == 1) {
-            return Ok(Start::List);
+            return Ok(Start::Item(mark, number, width));
         }
-    }
-    if starts_table(lines, i, none) {
-        return Ok(Start::Table);
     }
     Ok(Start::Paragraph)
 }
@@ -376,32 +552,6 @@ fn directive_head(rest: &str) -> Option<(String, Attrs)> {
     Some((name.to_string(), attrs))
 }
 
-/// Finds the line of colons that closes a directive whose content starts at
-/// `from`, stepping over nested directives and code blocks.
-fn find_directive_close(lines: &[Line<'_>], from: usize) -> Option<usize> {
-    let mut fence: Option<(u8, usize)> = None;
-    let mut open = 0usize;
-    for (j, line) in lines.iter().enumerate().skip(from) {
-        let t = line.text;
-        if let Some((ch, n)) = fence {
-            if is_closer(t, ch, n) {
-                fence = None;
-            }
-        } else if let Some((ch, n, _)) = fence_open(t) {
-            fence = Some((ch, n));
-        } else if run(t, b':') >= 3 {
-            if !t.trim_start_matches(':').trim().is_empty() {
-                open += 1;
-            } else if open == 0 {
-                return Some(j);
-            } else {
-                open -= 1;
-            }
-        }
-    }
-    None
-}
-
 /// A list marker at the start of `t`: its character, which is the one after
 /// the digits if it has a number, the number, and its width. Items are of
 /// one list as long as their markers have the same character.
@@ -418,68 +568,6 @@ fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
         return Some((*mark, t[..digits].parse().ok(), digits + 2));
     }
     None
-}
-
-fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKind, usize), Error> {
-    let (mark, first) = list_marker(lines[start].text).map_or((b'-', None), |(m, n, _)| (m, n));
-    let indented = |t: &str, w: usize| t.len() > w && t.as_bytes()[..w].iter().all(|&b| b == b' ');
-    let next_content = |from: usize| (from..lines.len()).find(|&k| !is_blank(lines[k].text));
-
-    let mut items = Vec::new();
-    let mut j = start;
-    loop {
-        let Line { no, text } = lines[j];
-        let width = list_marker(text).map_or(2, |(_, _, w)| w);
-        let mut item = vec![Line {
-            no,
-            text: &text[width.min(text.len())..],
-        }];
-        j += 1;
-        while j < lines.len() {
-            let t = lines[j].text;
-            if is_blank(t) {
-                // Blank lines belong to the item only if indented content follows them.
-                match next_content(j) {
-                    Some(k) if indented(lines[k].text, width) => {
-                        // A code block of the item keeps the spaces of such a
-                        // line that are beyond the item's indentation.
-                        item.extend(lines[j..k].iter().map(|l| Line {
-                            no: l.no,
-                            text: if indented(l.text, width) {
-                                &l.text[width..]
-                            } else {
-                                ""
-                            },
-                        }));
-                        j = k;
-                    }
-                    _ => break,
-                }
-            } else if indented(t, width) {
-                item.push(Line {
-                    no: lines[j].no,
-                    text: &t[width..],
-                });
-                j += 1;
-            } else {
-                break;
-            }
-        }
-        items.push(parse_blocks(&item, depth + 1)?);
-        match next_content(j) {
-            // A rule comes before a list item: `- - -` ends the list.
-            Some(k) if is_rule(lines[k].text) => break,
-            Some(k) if list_marker(lines[k].text).is_some_and(|(m, ..)| m == mark) => j = k,
-            _ => break,
-        }
-    }
-    Ok((
-        BlockKind::List {
-            start: first,
-            items,
-        },
-        j,
-    ))
 }
 
 /// Splits `| a | b |` into trimmed cells. `\|` does not split. An attribute
