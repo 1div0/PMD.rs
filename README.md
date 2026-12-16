@@ -75,6 +75,10 @@ cargo test
 
 The layout of each sample is recorded in `crates/pmd-layout/tests/recorded`. After a deliberate change to the layout rules, record them again with `PMD_BLESS=1 cargo test -p pmd-layout recorded_layout`.
 
+How the parser reads each example of the CommonMark specification, beside a CommonMark reader, is recorded in `crates/pmd-compile/tests/commonmark/readings.txt`. After a deliberate change to the parser, record the readings again with `PMD_BLESS=1 cargo test -p pmd-compile --test commonmark`, and look at the lines that changed: one that no longer says `same` is a step back.
+
 ## Licence
 
 MIT. See [`LICENSE`](LICENSE).
+
+One file of the tests is not part of that. [`crates/pmd-compile/tests/commonmark/examples.txt`](crates/pmd-compile/tests/commonmark/examples.txt) holds the Markdown of the examples of the [CommonMark specification](https://spec.commonmark.org/) by John MacFarlane, which is under the [Creative Commons Attribution-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-sa/4.0/), and so is that file.

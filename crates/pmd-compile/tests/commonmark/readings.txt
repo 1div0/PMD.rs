@@ -1,0 +1,656 @@
+# How the parser reads each example of `examples.txt`, beside a CommonMark reader.
+# Written by the test `commonmark`. Of 652: read the same 255, read as something else 272,
+# refused for their syntax 125. Of those that are read, 40 are not valid, for the
+# rule that follows the word.
+1 refused bad-indent
+2 refused bad-indent
+3 refused bad-indent
+4 refused bad-indent
+5 refused bad-indent
+6 refused bad-indent
+7 other
+8 refused bad-indent
+9 refused bad-indent
+10 other
+11 other
+12 same
+13 same
+14 same
+15 same
+16 same
+17 same
+18 refused bad-indent
+19 other
+20 other
+21 other
+22 other
+23 other
+24 other
+25 other
+26 other
+27 other
+28 same
+29 same
+30 same
+31 other
+32 other
+33 other
+34 other
+35 same
+36 refused bad-indent
+37 other
+38 refused bad-list-marker
+39 other
+40 other
+41 other
+42 same
+43 other
+44 same
+45 same
+46 same
+47 refused bad-indent
+48 refused bad-indent
+49 refused bad-indent
+50 other
+51 refused bad-indent
+52 refused bad-indent
+53 refused bad-indent
+54 other
+55 same
+56 refused bad-indent
+57 other
+58 other
+59 other
+60 refused bad-list-marker
+61 refused bad-list-marker
+62 same
+63 same
+64 same
+65 same
+66 same
+67 same
+68 refused bad-indent
+69 refused bad-indent
+70 refused bad-indent
+71 refused bad-indent
+72 other
+73 other
+74 same
+75 same
+76 same
+77 other
+78 same
+79 other
+80 other
+81 other
+82 refused bad-indent
+83 other
+84 refused bad-indent
+85 refused bad-indent
+86 refused bad-indent
+87 refused bad-indent
+88 other
+89 other
+90 other
+91 other
+92 same
+93 other
+94 same
+95 other
+96 other
+97 same
+98 same
+99 other
+100 refused bad-indent
+101 other
+102 other
+103 other
+104 same
+105 refused bad-list-marker
+106 same
+107 refused bad-indent
+108 refused bad-indent
+109 refused bad-indent
+110 refused bad-indent
+111 refused bad-indent
+112 refused bad-indent
+113 refused bad-indent
+114 refused bad-indent
+115 refused bad-indent
+116 refused bad-indent
+117 refused bad-indent
+118 refused bad-indent
+119 same
+120 refused bad-indent
+121 same
+122 same
+123 refused unclosed-fence
+124 refused unclosed-fence
+125 other
+126 refused unclosed-fence
+127 refused unclosed-fence
+128 refused unclosed-fence
+129 same
+130 same
+131 refused bad-indent
+132 refused bad-indent
+133 refused bad-indent
+134 refused bad-indent
+135 refused unclosed-fence
+136 refused bad-indent
+137 refused unclosed-fence
+138 same
+139 other
+140 same
+141 other
+142 same
+143 refused bad-indent
+144 same
+145 same
+146 other
+147 same
+148 other
+149 refused bad-indent
+150 refused bad-indent
+151 other
+152 other
+153 refused bad-indent
+154 refused bad-indent
+155 other
+156 other
+157 other
+158 other
+159 other
+160 other
+161 other
+162 other
+163 other
+164 other
+165 other
+166 other
+167 other
+168 other
+169 other
+170 other
+171 other
+172 refused bad-indent
+173 refused bad-indent
+174 other
+175 other
+176 other
+177 other
+178 other
+179 refused bad-indent
+180 refused bad-indent
+181 other
+182 refused bad-indent
+183 refused bad-indent
+184 refused bad-indent
+185 other
+186 other
+187 other
+188 other
+189 other
+190 other
+191 refused bad-indent
+192 other
+193 refused bad-indent
+194 other
+195 other
+196 other
+197 same
+198 other
+199 same
+200 other
+201 other
+202 other
+203 other
+204 other
+205 other
+206 other
+207 other
+208 other
+209 same
+210 other
+211 refused bad-indent
+212 same
+213 same
+214 other
+215 other
+216 other
+217 refused bad-indent
+218 other
+219 same
+220 same
+221 same
+222 refused bad-indent
+223 refused bad-indent
+224 refused bad-indent
+225 refused bad-indent
+226 other
+227 same
+228 same
+229 same
+230 refused bad-indent
+231 refused bad-indent
+232 other
+233 other
+234 same
+235 same
+236 refused bad-indent
+237 refused unclosed-fence
+238 refused bad-indent
+239 same
+240 same
+241 same
+242 same
+243 same
+244 same
+245 same
+246 other
+247 other
+248 same
+249 same
+250 other
+251 other
+252 refused bad-indent
+253 refused bad-indent
+254 refused bad-indent
+255 refused bad-indent
+256 same
+257 refused bad-indent
+258 refused bad-indent
+259 refused bad-indent
+260 refused bad-indent
+261 same
+262 same
+263 refused bad-indent
+264 refused bad-indent
+265 same
+266 same
+267 same
+268 same
+269 same
+270 refused bad-indent
+271 refused bad-indent
+272 refused bad-indent
+273 refused bad-indent
+274 refused bad-indent
+275 refused bad-indent
+276 refused bad-indent
+277 refused bad-indent
+278 refused bad-indent
+279 same
+280 other
+281 same
+282 same
+283 same
+284 other
+285 other
+286 refused bad-indent
+287 refused bad-indent
+288 refused bad-indent
+289 refused bad-indent
+290 refused bad-indent
+291 refused bad-indent
+292 other
+293 other
+294 same
+295 refused bad-indent
+296 refused bad-indent
+297 refused bad-indent
+298 same
+299 same
+300 other
+301 refused bad-list-marker
+302 other
+303 same
+304 same
+305 refused bad-indent
+306 same
+307 same
+308 other
+309 refused bad-indent
+310 refused bad-indent
+311 refused bad-indent
+312 refused bad-indent
+313 refused bad-indent
+314 same
+315 refused bad-list-marker
+316 same
+317 other
+318 same
+319 same
+320 refused bad-list-marker
+321 same
+322 same
+323 same
+324 same
+325 refused bad-list-marker
+326 same
+327 same
+328 same
+329 same
+330 same
+331 same
+332 same
+333 same
+334 same
+335 other
+336 other
+337 other
+338 same
+339 same
+340 same
+341 same
+342 same
+343 same
+344 other
+345 same
+346 other
+347 same
+348 same
+349 same
+350 same
+351 same
+352 other
+353 same
+354 other
+355 same
+356 same
+357 other
+358 same
+359 same
+360 same
+361 same
+362 same
+363 same
+364 other
+365 same
+366 same
+367 same
+368 other
+369 other
+370 same
+371 same
+372 same
+373 other
+374 same
+375 same
+376 other
+377 other
+378 same
+379 same
+380 other
+381 same
+382 other
+383 same
+384 same
+385 same
+386 same
+387 same
+388 same
+389 other
+390 other
+391 same
+392 other
+393 same
+394 same
+395 same
+396 same
+397 same
+398 same
+399 other
+400 same
+401 same
+402 other
+403 other
+404 same relative-link
+405 same
+406 other
+407 other
+408 other
+409 same
+410 same
+411 same
+412 same
+413 same
+414 same
+415 same
+416 same
+417 same
+418 same
+419 same relative-link
+420 same
+421 same
+422 same relative-link
+423 same
+424 other
+425 other
+426 other
+427 same
+428 same
+429 same
+430 same
+431 same
+432 same
+433 same relative-link
+434 same
+435 same
+436 same
+437 same
+438 same
+439 same
+440 same
+441 same
+442 same
+443 same
+444 same
+445 same
+446 same
+447 same
+448 same
+449 other
+450 other
+451 same
+452 other
+453 other
+454 other
+455 other
+456 other
+457 other
+458 other
+459 other
+460 same
+461 other
+462 other
+463 other
+464 same
+465 other
+466 same
+467 same
+468 other
+469 same
+470 other
+471 same
+472 same
+473 same relative-link
+474 same relative-link
+475 other
+476 other
+477 other
+478 same
+479 other
+480 other
+481 other
+482 other
+483 same relative-link
+484 same relative-link
+485 other
+486 other relative-link
+487 other
+488 same
+489 other
+490 same
+491 other
+492 other relative-link
+493 other relative-link
+494 other relative-link
+495 same relative-link
+496 same relative-link
+497 same
+498 same relative-link
+499 other
+500 same relative-link
+501 same unknown-id
+502 same relative-link
+503 other relative-link
+504 same relative-link
+505 other
+506 other
+507 same relative-link
+508 same
+509 other
+510 refused bad-indent
+511 same
+512 same relative-link
+513 same
+514 same relative-link
+515 same relative-link
+516 same relative-link
+517 same relative-link
+518 other relative-link
+519 other relative-link
+520 other external-image
+521 same relative-link
+522 same relative-link
+523 same
+524 other relative-link
+525 same
+526 other relative-link
+527 other
+528 other
+529 other
+530 other
+531 other external-image
+532 other relative-link
+533 other
+534 other
+535 other
+536 other
+537 other
+538 other
+539 other
+540 other
+541 refused bad-indent
+542 other
+543 other
+544 other
+545 other
+546 same
+547 same
+548 same
+549 other
+550 other
+551 same
+552 refused bad-indent
+553 other
+554 other
+555 other
+556 other
+557 other
+558 other
+559 other
+560 other
+561 other
+562 other
+563 other
+564 other
+565 other
+566 other
+567 other
+568 other
+569 other
+570 other
+571 other
+572 other
+573 other
+574 other external-image
+575 other external-image
+576 other
+577 other
+578 same external-image
+579 other
+580 other external-image
+581 same external-image
+582 other
+583 other
+584 other
+585 other
+586 other
+587 other
+588 other
+589 other
+590 same
+591 other
+592 other
+593 other
+594 other
+595 other
+596 other
+597 other
+598 other
+599 other
+600 other
+601 other
+602 same
+603 other
+604 other
+605 other
+606 same
+607 same
+608 same
+609 same
+610 same
+611 same
+612 same
+613 other
+614 other
+615 other
+616 other
+617 other
+618 same
+619 same
+620 same
+621 same
+622 same
+623 other
+624 same
+625 other
+626 other
+627 other
+628 other
+629 other
+630 other
+631 other
+632 same
+633 other
+634 same
+635 other
+636 refused bad-indent
+637 refused bad-indent
+638 other
+639 same
+640 other
+641 same
+642 other
+643 other
+644 same
+645 same
+646 same
+647 same
+648 same
+649 refused bad-indent
+650 same
+651 same
+652 same
