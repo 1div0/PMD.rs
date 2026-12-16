@@ -116,9 +116,18 @@ impl<'a> Reader<'a> {
                     None => break,
                 },
                 Holding::Item(_, _, width) => {
+                    let blank = is_blank(rest);
+                    // An item starts with one blank line at most: a blank
+                    // line ends an item that holds nothing yet.
+                    let nothing = held + 1 == self.open.len()
+                        && self.open[held].blocks.is_empty()
+                        && matches!(self.leaf, Leaf::None);
+                    if blank && nothing {
+                        break;
+                    }
                     if run(rest, b' ') >= width {
                         rest = &rest[width..];
-                    } else if is_blank(rest) {
+                    } else if blank {
                         rest = "";
                     } else {
                         break;
@@ -300,18 +309,18 @@ impl<'a> Reader<'a> {
                 }
                 Start::Item(mark, number, width) => {
                     self.close_leaf()?;
-                    // The content of the item is as far in as its marker
-                    // is and as the marker is wide.
-                    self.hold(Holding::Item(mark, number, spaces + width), no)?;
-                    rest = &t[width.min(t.len())..];
+                    // The content of the item is as far in as the text
+                    // after the marker is, which starts one to four spaces
+                    // after it. With more spaces, or with nothing on the
+                    // line, the content starts one space after the marker.
+                    let after = &t[width.min(t.len())..];
+                    let more = match run(after, b' ') {
+                        more if more < 4 && !is_blank(after) => more,
+                        _ => 0,
+                    };
+                    self.hold(Holding::Item(mark, number, spaces + width + more), no)?;
+                    rest = &after[more..];
                     if !is_blank(rest) {
-                        if rest.starts_with(' ') {
-                            return Err(Error::new(
-                                no,
-                                "bad-indent",
-                                "more than one space after the marker of a list item",
-                            ));
-                        }
                         continue;
                     }
                 }
@@ -517,7 +526,7 @@ fn start_of(t: &str, in_paragraph: bool) -> Start<'_> {
         return Start::Quote;
     }
     if let Some((mark, number, width)) = list_marker(t) {
-        let empty = t.len() <= width;
+        let empty = is_blank(&t[width.min(t.len())..]);
         if !in_paragraph || !empty && number.is_none_or(|n| n == 1) {
             return Start::Item(mark, number, width);
         }
@@ -1312,6 +1321,53 @@ mod tests {
     }
 
     #[test]
+    fn the_content_of_an_item_starts_where_its_text_does() {
+        let item = |blocks: &[(usize, &str)]| BlockKind::List {
+            start: None,
+            items: vec![
+                blocks
+                    .iter()
+                    .map(|(line, text)| block(*line, para(text)))
+                    .collect(),
+            ],
+        };
+        // Up to four spaces after the marker, and the content is that far in.
+        assert_eq!(kinds("-   a\n\n    b"), [item(&[(1, "a"), (3, "b")])]);
+        assert_eq!(kinds("-   a\n\n   b"), [item(&[(1, "a")]), para("b")]);
+        assert_eq!(kinds("-    a\n\n      b"), [item(&[(1, "a"), (3, "b")])]);
+        assert_eq!(kinds(" 1.  a\n\n     b"), kinds("1. a\n\n   b"));
+        // With nothing after the marker, it starts one space after it.
+        assert_eq!(kinds("-\n  a\n\n  b"), [item(&[(2, "a"), (4, "b")])]);
+        assert_eq!(kinds("-   \n  a"), [item(&[(2, "a")])]);
+    }
+
+    #[test]
+    fn a_blank_line_ends_an_item_that_holds_nothing() {
+        let empty = BlockKind::List {
+            start: None,
+            items: vec![vec![]],
+        };
+        assert_eq!(kinds("-\n\n  a"), [empty.clone(), para("a")]);
+        assert_eq!(kinds("-\n   \n  a"), [empty, para("a")]);
+        // The next item is of the same list.
+        let two = BlockKind::List {
+            start: None,
+            items: vec![vec![], vec![block(3, para("a"))]],
+        };
+        assert_eq!(kinds("-\n\n- a"), [two]);
+        // A marker with spaces after it and no text is as one with nothing,
+        // and it does not interrupt a paragraph.
+        assert_eq!(
+            kinds("a\n*   "),
+            [BlockKind::Paragraph(vec![
+                t("a"),
+                Inline::SoftBreak,
+                t("*")
+            ])]
+        );
+    }
+
+    #[test]
     fn quotes() {
         assert_eq!(
             kinds("> # Q\n>\n> text\n\nafter"),
@@ -1517,7 +1573,7 @@ mod tests {
         assert_eq!(code_of("    indented code"), ("bad-indent", 1));
         assert_eq!(code_of("a\n\n    b"), ("bad-indent", 3));
         assert_eq!(code_of("- a\n\n      b"), ("bad-indent", 3));
-        assert_eq!(code_of("-  two spaces"), ("bad-indent", 1));
+        assert_eq!(code_of("-     five spaces"), ("bad-indent", 1));
         assert_eq!(code_of("\ta"), ("bad-indent", 1));
         assert_eq!(code_of("a\n \tb"), ("bad-indent", 2));
         assert_eq!(code_of("  ```\n\ta\n```"), ("bad-indent", 2));
