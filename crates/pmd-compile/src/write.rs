@@ -308,10 +308,12 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
         }
         BlockKind::Code { info, text } => {
             // A line of nothing but backticks, as many as the fence has,
-            // would close it.
+            // would close it, with up to three spaces before them.
             let ticks = |line: &str| {
                 let line = line.trim_end();
-                let all = !line.is_empty() && line.bytes().all(|b| b == b'`');
+                let spaces = line.bytes().take_while(|&b| b == b' ').count();
+                let line = &line[spaces..];
+                let all = spaces < 4 && !line.is_empty() && line.bytes().all(|b| b == b'`');
                 if all { line.len() } else { 0 }
             };
             let longest = text.split('\n').map(ticks).max().unwrap_or(0);

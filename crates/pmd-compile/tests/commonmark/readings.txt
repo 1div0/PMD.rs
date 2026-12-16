@@ -1,6 +1,6 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
-# Written by the test `commonmark`. Of 652: read the same 395, read as something else 145,
-# refused for their syntax 112. Of those that are read, 42 are not valid, for the
+# Written by the test `commonmark`. Of 652: read the same 431, read as something else 157,
+# refused for their syntax 64. Of those that are read, 42 are not valid, for the
 # rule that follows the word.
 1 refused bad-indent
 2 refused bad-indent
@@ -48,16 +48,16 @@
 44 same
 45 same
 46 same
-47 refused bad-indent
+47 same
 48 refused bad-indent
-49 refused bad-indent
+49 same
 50 same
-51 refused bad-indent
-52 refused bad-indent
+51 same
+52 same
 53 same
 54 same
 55 same
-56 refused bad-indent
+56 same
 57 same
 58 same
 59 same
@@ -69,10 +69,10 @@
 65 same
 66 same
 67 same
-68 refused bad-indent
+68 same
 69 refused bad-indent
-70 refused bad-indent
-71 refused bad-indent
+70 same
+71 same
 72 same
 73 same
 74 same
@@ -83,12 +83,12 @@
 79 same
 80 same
 81 same
-82 refused bad-indent
+82 same
 83 same
-84 refused bad-indent
+84 same
 85 refused bad-indent
-86 refused bad-indent
-87 refused bad-indent
+86 same
+87 same
 88 same
 89 same
 90 same
@@ -109,12 +109,12 @@
 105 same
 106 same
 107 refused bad-indent
-108 refused bad-indent
+108 same
 109 refused bad-indent
 110 refused bad-indent
 111 refused bad-indent
 112 refused bad-indent
-113 refused bad-indent
+113 same
 114 refused bad-indent
 115 refused bad-indent
 116 refused bad-indent
@@ -132,12 +132,12 @@
 128 refused unclosed-fence
 129 same
 130 same
-131 refused bad-indent
-132 refused bad-indent
-133 refused bad-indent
+131 same
+132 same
+133 same
 134 refused bad-indent
-135 refused unclosed-fence
-136 refused bad-indent
+135 same
+136 same
 137 refused unclosed-fence
 138 same
 139 refused unclosed-fence
@@ -150,12 +150,12 @@
 146 same
 147 same
 148 other
-149 refused bad-indent
-150 refused bad-indent
+149 other
+150 other
 151 other
 152 other
-153 refused bad-indent
-154 refused bad-indent
+153 other
+154 other
 155 other
 156 other
 157 other
@@ -173,15 +173,15 @@
 169 other
 170 other
 171 other
-172 refused bad-indent
-173 refused bad-indent
+172 other
+173 other
 174 other
 175 other
 176 other
 177 other
 178 other
-179 refused bad-indent
-180 refused bad-indent
+179 other
+180 other
 181 other
 182 refused bad-indent
 183 refused bad-indent
@@ -194,7 +194,7 @@
 190 other
 191 refused bad-indent
 192 other
-193 refused bad-indent
+193 other
 194 other
 195 other
 196 other
@@ -218,20 +218,20 @@
 214 other
 215 other
 216 other
-217 refused bad-indent
+217 other
 218 other
 219 same
 220 same
 221 same
-222 refused bad-indent
-223 refused bad-indent
-224 refused bad-indent
+222 same
+223 same
+224 same
 225 refused bad-indent
 226 same
 227 same
 228 same
 229 same
-230 refused bad-indent
+230 same
 231 refused bad-indent
 232 same
 233 same
@@ -239,7 +239,7 @@
 235 same
 236 refused bad-indent
 237 refused unclosed-fence
-238 refused bad-indent
+238 same
 239 same
 240 same
 241 same
@@ -256,12 +256,12 @@
 252 refused bad-indent
 253 refused bad-indent
 254 refused bad-indent
-255 refused bad-indent
+255 same
 256 same
 257 refused bad-indent
 258 refused bad-indent
 259 refused bad-indent
-260 refused bad-indent
+260 same
 261 same
 262 same
 263 refused bad-indent
@@ -276,7 +276,7 @@
 272 refused bad-indent
 273 refused bad-indent
 274 refused bad-indent
-275 refused bad-indent
+275 same
 276 refused bad-indent
 277 refused bad-indent
 278 refused bad-indent
@@ -296,9 +296,9 @@
 292 same
 293 same
 294 same
-295 refused bad-indent
+295 same
 296 same
-297 refused bad-indent
+297 same
 298 same
 299 same
 300 same
@@ -311,9 +311,9 @@
 307 same
 308 other
 309 refused bad-indent
-310 refused bad-indent
-311 refused bad-indent
-312 refused bad-indent
+310 same
+311 same
+312 same
 313 refused bad-indent
 314 same
 315 same
@@ -511,7 +511,7 @@
 507 same relative-link
 508 same
 509 other
-510 refused bad-indent
+510 other
 511 same
 512 same relative-link
 513 same
@@ -542,7 +542,7 @@
 538 other
 539 other
 540 other
-541 refused bad-indent
+541 other
 542 other
 543 other
 544 other
@@ -553,7 +553,7 @@
 549 other
 550 other
 551 same
-552 refused bad-indent
+552 same
 553 other
 554 other
 555 other
@@ -637,8 +637,8 @@
 633 same
 634 same
 635 same
-636 refused bad-indent
-637 refused bad-indent
+636 same
+637 same
 638 same
 639 same
 640 same
@@ -650,7 +650,7 @@
 646 same
 647 same
 648 same
-649 refused bad-indent
+649 same
 650 same
 651 same
 652 same

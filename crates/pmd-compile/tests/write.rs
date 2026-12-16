@@ -134,6 +134,15 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
         body(&[block(code("a\n```\nb"))]).unwrap(),
         "````md\na\n```\nb\n````"
     );
+    // Up to three spaces before the backticks, and the line would close it too.
+    assert_eq!(
+        body(&[block(code("a\n   ````\nb"))]).unwrap(),
+        "`````md\na\n   ````\nb\n`````"
+    );
+    assert_eq!(
+        body(&[block(code("a\n    ````\nb"))]).unwrap(),
+        "```md\na\n    ````\nb\n```"
+    );
     assert_eq!(body(&[block(code("a\n\n"))]).unwrap(), "```md\na\n\n\n```");
     assert_eq!(body(&[block(code(""))]).unwrap(), "```md\n```");
 }

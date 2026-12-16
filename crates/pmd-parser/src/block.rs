@@ -58,6 +58,8 @@ enum Leaf<'a> {
     Code {
         line: usize,
         fence: (u8, usize),
+        /// By how many spaces its first line is indented.
+        indent: usize,
         info: &'a str,
         lines: Vec<&'a str>,
     },
@@ -109,12 +111,12 @@ impl<'a> Reader<'a> {
         let mut held = 1;
         while held < self.open.len() {
             match self.open[held].kind {
-                Holding::Quote => match rest.strip_prefix('>') {
-                    Some(after) => rest = after.strip_prefix(' ').unwrap_or(after),
+                Holding::Quote => match quoted(rest) {
+                    Some(after) => rest = after,
                     None => break,
                 },
                 Holding::Item(_, _, width) => {
-                    if indented(rest, width) {
+                    if run(rest, b' ') >= width {
                         rest = &rest[width..];
                     } else if is_blank(rest) {
                         rest = "";
@@ -130,16 +132,22 @@ impl<'a> Reader<'a> {
             // A line of a paragraph need not have the marks of what holds
             // the paragraph: if it starts no block, the paragraph goes on.
             if let Leaf::Paragraph(lines) = &mut self.leaf
-                && !is_blank(rest)
-                && matches!(start_of(rest, false, no), Ok(Start::Paragraph))
+                && goes_on(rest)
             {
-                lines.push(Line { no, text: rest });
+                let text = rest.trim_start_matches(' ');
+                lines.push(Line { no, text });
                 return Ok(());
             }
             self.close_to(held)?;
         }
 
-        if let Leaf::Code { fence, lines, .. } = &mut self.leaf {
+        if let Leaf::Code {
+            fence,
+            indent,
+            lines,
+            ..
+        } = &mut self.leaf
+        {
             if is_closer(rest, fence.0, fence.1) {
                 let Leaf::Code {
                     line, info, lines, ..
@@ -153,7 +161,13 @@ impl<'a> Reader<'a> {
                 };
                 self.push(line, kind);
             } else {
-                lines.push(code_line(rest));
+                // The spaces that indent the first line of the block are
+                // not of its text, on any of its lines.
+                let spaces = run(rest, b' ').min(*indent);
+                if spaces < *indent && rest[spaces..].starts_with('\t') {
+                    return Err(tab(no));
+                }
+                lines.push(code_line(&rest[spaces..]));
             }
             return Ok(());
         }
@@ -161,8 +175,10 @@ impl<'a> Reader<'a> {
             return self.close_leaf();
         }
         if let Leaf::Table(rows) = &mut self.leaf {
-            if rest.starts_with('|') {
-                rows.push(Line { no, text: rest });
+            let spaces = run(rest, b' ');
+            if spaces < 4 && rest[spaces..].starts_with('|') {
+                let text = &rest[spaces..];
+                rows.push(Line { no, text });
                 return Ok(());
             }
             self.close_leaf()?;
@@ -172,7 +188,24 @@ impl<'a> Reader<'a> {
         // what the rest of it starts.
         loop {
             let in_paragraph = matches!(self.leaf, Leaf::Paragraph(_));
-            if in_paragraph && let Some(level) = underline(rest) {
+            // Up to three spaces before a block say nothing.
+            let spaces = indent_of(rest).ok_or_else(|| tab(no))?;
+            let t = &rest[spaces..];
+            if spaces >= 4 {
+                // With four, the line starts no block. It is text of the
+                // paragraph that is open, and with none open it is where
+                // CommonMark reads a code block.
+                if !in_paragraph {
+                    return Err(Error::new(
+                        no,
+                        "bad-indent",
+                        "a line indented by four spaces or more goes on with a paragraph and starts no block: there are no indented code blocks",
+                    ));
+                }
+                self.text(Line { no, text: t });
+                return Ok(());
+            }
+            if in_paragraph && let Some(level) = underline(t) {
                 // A line of `=` or of `-` under the text makes it a heading.
                 let Leaf::Paragraph(lines) = std::mem::take(&mut self.leaf) else {
                     unreachable!()
@@ -187,17 +220,18 @@ impl<'a> Reader<'a> {
                 self.push(lines[0].no, kind);
                 return Ok(());
             }
-            match start_of(rest, in_paragraph, no)? {
+            match start_of(t, in_paragraph) {
                 Start::Fence(ch, n, info) => {
                     self.close_leaf()?;
                     self.leaf = Leaf::Code {
                         line: no,
                         fence: (ch, n),
+                        indent: spaces,
                         info,
                         lines: Vec::new(),
                     };
                 }
-                Start::Container(n) if rest[n..].trim().is_empty() => {
+                Start::Container(n) if t[n..].trim().is_empty() => {
                     self.close_leaf()?;
                     let closed = self
                         .open
@@ -226,7 +260,7 @@ impl<'a> Reader<'a> {
                     self.push(line, kind);
                 }
                 Start::Container(n) => {
-                    let (name, attrs) = directive_head(&rest[n..]).ok_or_else(|| {
+                    let (name, attrs) = directive_head(&t[n..]).ok_or_else(|| {
                         Error::new(no, "bad-directive", "expected `::: name {attributes}`")
                     })?;
                     self.close_leaf()?;
@@ -258,7 +292,7 @@ impl<'a> Reader<'a> {
                 Start::Quote => {
                     self.close_leaf()?;
                     self.hold(Holding::Quote, no)?;
-                    let after = &rest[1..];
+                    let after = &t[1..];
                     rest = after.strip_prefix(' ').unwrap_or(after);
                     if !is_blank(rest) {
                         continue;
@@ -266,13 +300,22 @@ impl<'a> Reader<'a> {
                 }
                 Start::Item(mark, number, width) => {
                     self.close_leaf()?;
-                    self.hold(Holding::Item(mark, number, width), no)?;
-                    rest = &rest[width.min(rest.len())..];
+                    // The content of the item is as far in as its marker
+                    // is and as the marker is wide.
+                    self.hold(Holding::Item(mark, number, spaces + width), no)?;
+                    rest = &t[width.min(t.len())..];
                     if !is_blank(rest) {
+                        if rest.starts_with(' ') {
+                            return Err(Error::new(
+                                no,
+                                "bad-indent",
+                                "more than one space after the marker of a list item",
+                            ));
+                        }
                         continue;
                     }
                 }
-                Start::Paragraph => self.text(Line { no, text: rest }),
+                Start::Paragraph => self.text(Line { no, text: t }),
             }
             return Ok(());
         }
@@ -411,51 +454,75 @@ fn joined(lines: &[Line<'_>]) -> String {
     texts.join("\n")
 }
 
-/// Whether `t` starts with `width` spaces and has more after them.
-fn indented(t: &str, width: usize) -> bool {
-    t.len() > width && t.as_bytes()[..width].iter().all(|&b| b == b' ')
+/// How many spaces indent `t`, if no tab is among what indents it.
+fn indent_of(t: &str) -> Option<usize> {
+    let spaces = run(t, b' ');
+    (!t[spaces..].starts_with('\t')).then_some(spaces)
 }
 
-/// Decides what a line that is not blank starts. Inside a paragraph, an
-/// ordered list interrupts only when it starts at 1, so "1986. A year" stays
-/// text, and an item with nothing after its marker does not interrupt at all.
-fn start_of(t: &str, in_paragraph: bool, no: usize) -> Result<Start<'_>, Error> {
-    if t.starts_with([' ', '\t']) {
-        return Err(Error::new(
-            no,
-            "bad-indent",
-            "unexpected indentation: only content nested in a list item is indented, by exactly the width of its marker",
-        ));
+/// A tab that indents a line.
+fn tab(no: usize) -> Error {
+    Error::new(
+        no,
+        "bad-indent",
+        "a tab indents this line: indentation is written with spaces",
+    )
+}
+
+/// What follows the `>` of a quote and the space after it, on a line that
+/// has the mark with no more than three spaces before it.
+fn quoted(t: &str) -> Option<&str> {
+    let spaces = run(t, b' ');
+    let after = t[spaces..].strip_prefix('>').filter(|_| spaces < 4)?;
+    Some(after.strip_prefix(' ').unwrap_or(after))
+}
+
+/// Whether a line that lacks the marks of an open block goes on with the
+/// paragraph in it: one that is not blank and starts no block. Indented by
+/// four spaces or more, a line starts none.
+fn goes_on(t: &str) -> bool {
+    match indent_of(t) {
+        Some(spaces) if !is_blank(t) => {
+            spaces >= 4 || matches!(start_of(&t[spaces..], false), Start::Paragraph)
+        }
+        _ => false,
     }
+}
+
+/// Decides what a line starts that is not blank and has no indentation.
+/// Inside a paragraph, an ordered list interrupts only when it starts at 1,
+/// so "1986. A year" stays text, and an item with nothing after its marker
+/// does not interrupt at all.
+fn start_of(t: &str, in_paragraph: bool) -> Start<'_> {
     if let Some((ch, n, info)) = fence_open(t) {
-        return Ok(Start::Fence(ch, n, info));
+        return Start::Fence(ch, n, info);
     }
     let colons = run(t, b':');
     if colons >= 3 {
-        return Ok(Start::Container(colons));
+        return Start::Container(colons);
     }
     if colons == 2
         && t[2..].starts_with(' ')
         && let Some((name, attrs)) = directive_head(&t[2..])
     {
-        return Ok(Start::Leaf(name, attrs));
+        return Start::Leaf(name, attrs);
     }
     if let Some((level, rest)) = heading(t) {
-        return Ok(Start::Heading(level, rest));
+        return Start::Heading(level, rest);
     }
     if is_rule(t) {
-        return Ok(Start::Rule);
+        return Start::Rule;
     }
     if t.starts_with('>') {
-        return Ok(Start::Quote);
+        return Start::Quote;
     }
     if let Some((mark, number, width)) = list_marker(t) {
         let empty = t.len() <= width;
         if !in_paragraph || !empty && number.is_none_or(|n| n == 1) {
-            return Ok(Start::Item(mark, number, width));
+            return Start::Item(mark, number, width);
         }
     }
-    Ok(Start::Paragraph)
+    Start::Paragraph
 }
 
 /// The level of the heading that a line under a paragraph makes of it: 1 for
@@ -517,10 +584,11 @@ fn fence_open(t: &str) -> Option<(u8, usize, &str)> {
 }
 
 /// A line that closes a code block opened by `n` of `ch`: at least as many
-/// of them, and nothing else.
+/// of them, with no more than three spaces before them and nothing else.
 fn is_closer(t: &str, ch: u8, n: usize) -> bool {
-    let t = t.trim_end();
-    t.len() >= n && run(t, ch) == t.len()
+    let spaces = run(t, b' ');
+    let t = t[spaces..].trim_end();
+    spaces < 4 && t.len() >= n && run(t, ch) == t.len()
 }
 
 /// The level of a heading and what follows its hashes: a space or a tab
@@ -1171,6 +1239,79 @@ mod tests {
     }
 
     #[test]
+    fn up_to_three_spaces_before_a_block_say_nothing() {
+        assert_eq!(kinds("   # a"), kinds("# a"));
+        assert_eq!(kinds(" ---"), [BlockKind::Rule]);
+        assert_eq!(kinds("  a\n b"), kinds("a\nb"));
+        assert_eq!(kinds("a\n   ==="), kinds("a\n==="));
+        assert_eq!(kinds("  > a\n   > b\n > # c"), kinds("> a\n> b\n> # c"));
+        assert_eq!(kinds(">  a\n>   - b"), kinds("> a\n> - b"));
+        assert_eq!(
+            kinds("  | a |\n |---|\n   | 1 |"),
+            kinds("| a |\n|---|\n| 1 |")
+        );
+        assert_eq!(
+            kinds("  ::: note\n a\n   :::\n :: page-break"),
+            kinds("::: note\na\n:::\n:: page-break")
+        );
+    }
+
+    #[test]
+    fn a_line_of_a_paragraph_is_indented_by_any_number_of_spaces() {
+        let text = |lines: &[&str]| {
+            let mut content = Vec::new();
+            for line in lines {
+                if !content.is_empty() {
+                    content.push(Inline::SoftBreak);
+                }
+                content.push(t(line));
+            }
+            [BlockKind::Paragraph(content)]
+        };
+        // Four spaces or more start no block, so the paragraph goes on.
+        assert_eq!(kinds("a\n        b\n    # c"), text(&["a", "b", "# c"]));
+        assert_eq!(kinds("a\n    ---\n    - b"), text(&["a", "---", "- b"]));
+        assert_eq!(kinds("> a\n      b"), kinds("> a\n> b"));
+        assert_eq!(kinds("- a\n       b"), kinds("- a\n  b"));
+        // With fewer the line starts what it would start with none.
+        assert_eq!(kinds("a\n   # b"), kinds("a\n# b"));
+    }
+
+    #[test]
+    fn the_spaces_before_a_code_block_are_not_of_its_text() {
+        let code = |text: &str| {
+            [BlockKind::Code {
+                info: String::new(),
+                text: text.to_string(),
+            }]
+        };
+        assert_eq!(kinds("  ```\n  a\n b\n    c\n   ```"), code("a\nb\n  c"));
+        assert_eq!(kinds("```\n  a\n ```"), code("  a"));
+        // Four spaces before the backticks, and the line is text of the block.
+        assert_eq!(kinds("```\na\n    ```\n```"), code("a\n    ```"));
+    }
+
+    #[test]
+    fn the_content_of_an_item_is_as_far_in_as_its_marker_and_as_wide() {
+        let list = |items: &[&str]| BlockKind::List {
+            start: None,
+            items: items
+                .iter()
+                .map(|item| vec![block(1, para(item))])
+                .collect(),
+        };
+        // Items of one list need not start in one column.
+        assert_eq!(kinds(" - a\n  - b\n- c"), kinds("- a\n- b\n- c"));
+        // What is further in than the content is in the item.
+        assert_eq!(kinds("- a\n    - b"), kinds("- a\n  - b"));
+        assert_eq!(kinds("- a\n\n   b"), kinds("- a\n\n  b"));
+        assert_eq!(kinds("  1. a\n\n     b"), kinds("1. a\n\n   b"));
+        // What is less far in is not.
+        assert_eq!(kinds("- a\n\n b"), [list(&["a"]), para("b")]);
+        assert_eq!(kinds("  - a\n\n   b"), [list(&["a"]), para("b")]);
+    }
+
+    #[test]
     fn quotes() {
         assert_eq!(
             kinds("> # Q\n>\n> text\n\nafter"),
@@ -1315,6 +1456,22 @@ mod tests {
     }
 
     #[test]
+    fn many_lines_deep_in_or_far_in_are_read_once() {
+        let started = std::time::Instant::now();
+        let deep = format!("{}a\n", "   > ".repeat(30)).repeat(20_000);
+        assert_eq!(kinds(&deep).len(), 1);
+        let on = format!("{}a\n{}", "> ".repeat(30), "        b\n".repeat(100_000));
+        assert_eq!(kinds(&on).len(), 1);
+        let steps: String = (0..30)
+            .map(|depth| format!("{}- a\n", "  ".repeat(depth)))
+            .collect();
+        assert_eq!(kinds(&steps.repeat(5_000)).len(), 1);
+        let far = format!("a\n{}b", " ".repeat(1_000_000));
+        assert_eq!(kinds(&far).len(), 1);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
     fn many_attribute_blocks_that_fail_do_not_slow_a_row_down() {
         let started = std::time::Instant::now();
         for piece in ["| {a=\"", "| {.a ", "| {a=\"x\" ", "| {"] {
@@ -1357,8 +1514,13 @@ mod tests {
         assert_eq!(code_of("::: note\ntext"), ("unclosed-directive", 1));
         assert_eq!(code_of("text\n\n:::"), ("bad-directive", 3));
         assert_eq!(code_of("::: Not Valid"), ("bad-directive", 1));
-        assert_eq!(code_of("- a\n    - b"), ("bad-indent", 2));
         assert_eq!(code_of("    indented code"), ("bad-indent", 1));
+        assert_eq!(code_of("a\n\n    b"), ("bad-indent", 3));
+        assert_eq!(code_of("- a\n\n      b"), ("bad-indent", 3));
+        assert_eq!(code_of("-  two spaces"), ("bad-indent", 1));
+        assert_eq!(code_of("\ta"), ("bad-indent", 1));
+        assert_eq!(code_of("a\n \tb"), ("bad-indent", 2));
+        assert_eq!(code_of("  ```\n\ta\n```"), ("bad-indent", 2));
         assert_eq!(code_of("| a | b |\n|---|\n"), ("bad-table", 1));
         assert_eq!(code_of("| a |\n|---|\n| 1 | 2 |"), ("bad-table", 3));
         assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));

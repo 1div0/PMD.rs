@@ -359,7 +359,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 33] = [
+const PIECES: [&str; 40] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -392,6 +392,13 @@ const PIECES: [&str; 33] = [
     ":: page-break",
     "![a picture](asset:picture)",
     ":page{of=place}",
+    "  # A heading after two spaces",
+    "   > a quote after three\n > and more of it",
+    " - an item after one space\n   more of the item\n\n     - an item inside",
+    "  ```\n  code\n    more\n ```",
+    "a line\n      and one far in\n    # no heading",
+    "   ---",
+    " | a |\n  |---|\n   | 1 |",
     "",
 ];
 
