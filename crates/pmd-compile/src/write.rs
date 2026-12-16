@@ -25,13 +25,16 @@ pub fn body(blocks: &[Block]) -> Result<String, Unwritable> {
         reason,
     };
     let mut texts: Vec<String> = Vec::with_capacity(blocks.len());
+    let bullets = bullets(blocks);
     for (index, block) in blocks.iter().enumerate() {
         let one = std::slice::from_ref(block);
-        let text = blocks_of(one, false).join("\n");
+        let mut lines = Vec::new();
+        block_lines(block, false, bullets[index], &mut lines);
+        let text = lines.join("\n");
         if let Err(invalid) = reading(&text, one) {
             return Err(refused(block, reason(block, invalid)));
         }
-        // Two lists of one kind with a blank line between them are one list.
+        // Two numbered lists with a blank line between them are one list.
         if let Some(before) = texts.last()
             && !reads_as(&format!("{before}\n\n{text}"), &blocks[index - 1..=index])
         {
@@ -187,20 +190,38 @@ struct Place {
     heading: bool,
 }
 
+/// The bullet that each block has if it is a bulleted list: a hyphen, or an
+/// asterisk straight after a list with hyphens, which would otherwise go on
+/// in it.
+fn bullets(blocks: &[Block]) -> Vec<char> {
+    let mut before = None;
+    let bullet = |block: &Block| {
+        let bulleted = matches!(block.kind, BlockKind::List { start: None, .. });
+        let bullet = if bulleted && before == Some('-') {
+            '*'
+        } else {
+            '-'
+        };
+        before = bulleted.then_some(bullet);
+        bullet
+    };
+    blocks.iter().map(bullet).collect()
+}
+
 /// The lines of `blocks`, with a blank line between two blocks. `joins`
 /// is set in a `table` directive, where `<` and `^` join cells.
 fn blocks_of(blocks: &[Block], joins: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
+    for (index, (block, bullet)) in blocks.iter().zip(bullets(blocks)).enumerate() {
         if index > 0 {
             lines.push(String::new());
         }
-        block_lines(block, joins, &mut lines);
+        block_lines(block, joins, bullet, &mut lines);
     }
     lines
 }
 
-fn block_lines(block: &Block, joins: bool, lines: &mut Vec<String>) {
+fn block_lines(block: &Block, joins: bool, bullet: char, lines: &mut Vec<String>) {
     match &block.kind {
         BlockKind::Heading {
             level,
@@ -259,7 +280,7 @@ fn block_lines(block: &Block, joins: bool, lines: &mut Vec<String>) {
             };
             lines.extend(inner.into_iter().map(quoted));
         }
-        BlockKind::List { start, items } => list(*start, items, lines),
+        BlockKind::List { start, items } => list(*start, items, bullet, lines),
         BlockKind::Table { align, head, rows } => {
             lines.extend(head.iter().map(|row| row_line(row, joins)));
             let marks = align.iter().map(|align| match align {
@@ -293,7 +314,7 @@ fn block_lines(block: &Block, joins: bool, lines: &mut Vec<String>) {
     }
 }
 
-fn list(start: Option<u64>, items: &[Vec<Block>], lines: &mut Vec<String>) {
+fn list(start: Option<u64>, items: &[Vec<Block>], bullet: char, lines: &mut Vec<String>) {
     // A paragraph, or a paragraph and the list under it.
     let short = |item: &Vec<Block>| {
         matches!(
@@ -315,7 +336,7 @@ fn list(start: Option<u64>, items: &[Vec<Block>], lines: &mut Vec<String>) {
         }
         let marker = match start {
             Some(first) => format!("{}. ", first.saturating_add(index as u64)),
-            None => "- ".to_string(),
+            None => format!("{bullet} "),
         };
         let inner = if tight {
             let each = item

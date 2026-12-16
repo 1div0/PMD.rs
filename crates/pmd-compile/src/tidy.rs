@@ -23,7 +23,7 @@ const LAST_NUMBER: u64 = 999_999_999;
 /// - **Lines:** no space stands at the start or the end of a line, and a
 ///   heading or a cell is on one line: a line break in it is a space.
 /// - **Code:** a code span is on one line, and two that touch are one.
-/// - **Lists:** two lists of one kind that follow each other are one list.
+/// - **Lists:** two numbered lists that follow each other are one list.
 /// - **Tables:** every row has as many cells as the table has columns.
 /// - **Nothing:** what holds nothing is left out: a paragraph, a list, a
 ///   code span, a stretch of emphasis, and a link or an image with no
@@ -67,7 +67,8 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                         },
                     ..
                 }) = out.last_mut()
-                    && before.is_some() == start.is_some()
+                    && before.is_some()
+                    && start.is_some()
                 {
                     held.append(&mut items);
                     continue;

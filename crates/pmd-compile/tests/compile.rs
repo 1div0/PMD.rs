@@ -83,7 +83,7 @@ fn the_loose_forms_of_markdown_are_written_in_the_one_form_of_pmd() {
         ("# Title #", "# Title"),
         ("_a_ __b__ ___c___ *d* **e**", "*a* **b** ***c*** *d* **e**"),
         ("a\nlazy\n> quote\nlazy", "a\nlazy\n\n> quote\n> lazy"),
-        ("* a\n* b\n\n+ c", "- a\n- b\n- c"),
+        ("* a\n* b\n\n+ c\n- d", "- a\n- b\n\n* c\n\n- d"),
         ("- a\n    - b\n\n      c\n- d", "- a\n  - b\n\n    c\n- d"),
         ("- a\n\n  b\n- c", "- a\n\n  b\n\n- c"),
         ("3) a\n4) b", "3. a\n4. b"),

@@ -314,15 +314,20 @@ fn tidying_makes_a_tree_that_can_be_written() {
     }
     // Nothing is left of a paragraph of spaces.
     assert!(tidy(vec![paragraph(vec![text("  "), Inline::SoftBreak])]).is_empty());
-    // Two lists of one kind that follow each other are one list.
-    let list = |word: &str| {
+    // Two numbered lists that follow each other are one list.
+    let list = |start: Option<u64>, word: &str| {
         block(BlockKind::List {
-            start: None,
+            start,
             items: vec![vec![paragraph(vec![text(word)])]],
         })
     };
-    assert_eq!(body(&tidy(vec![list("a"), list("b")])).unwrap(), "- a\n- b");
-    assert!(body(&[list("a"), list("b")]).is_err());
+    let numbered = vec![list(Some(1), "a"), list(Some(1), "b")];
+    assert_eq!(body(&tidy(numbered.clone())).unwrap(), "1. a\n2. b");
+    assert!(body(&numbered).is_err());
+    // Two bulleted lists stay two, each with a bullet of its own.
+    let bulleted = vec![list(None, "a"), list(None, "b"), list(None, "c")];
+    assert_eq!(tidy(bulleted.clone()), bulleted);
+    assert_eq!(body(&bulleted).unwrap(), "- a\n\n* b\n\n- c");
 }
 
 /// A source of numbers that is the same on every run.
