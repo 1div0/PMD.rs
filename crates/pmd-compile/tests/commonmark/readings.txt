@@ -1,5 +1,5 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
-# Written by the test `commonmark`. Of 652: read the same 366, read as something else 174,
+# Written by the test `commonmark`. Of 652: read the same 368, read as something else 172,
 # refused for their syntax 112. Of those that are read, 39 are not valid, for the
 # rule that follows the word.
 1 refused bad-indent
@@ -605,8 +605,8 @@
 601 same
 602 same
 603 same
-604 other
-605 other
+604 same
+605 same
 606 same
 607 same
 608 same

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::{env, fs};
 
 use pmd_parser::{Align, Block, BlockKind, Inline, check, parse};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/commonmark")
@@ -134,6 +134,15 @@ fn commonmark(markdown: &str) -> String {
                     Tag::Item => out.push_str("item[ "),
                     Tag::Emphasis => out.push_str("em[ "),
                     Tag::Strong => out.push_str("strong[ "),
+                    // The reader gives an e-mail address as it is written, and
+                    // CommonMark gives the link to it a target with `mailto:`.
+                    Tag::Link {
+                        link_type: LinkType::Email,
+                        dest_url,
+                        ..
+                    } => {
+                        write!(out, "a({})[ ", quoted(&format!("mailto:{dest_url}"))).unwrap();
+                    }
                     Tag::Link { dest_url, .. } => {
                         write!(out, "a({})[ ", quoted(&dest_url)).unwrap();
                     }
@@ -273,8 +282,22 @@ fn reading(markdown: &str) -> String {
 /// examples that are read the same are what the body has of CommonMark, so a
 /// line that stops saying `same` is a step back. After a deliberate change to
 /// the parser, run the tests with `PMD_BLESS=1` to record the readings again.
+/// `PMD_SHOW=7,93` prints those examples with the two trees, to see where
+/// they part: run the test with `--nocapture`.
 #[test]
 fn every_example_is_read_as_recorded() {
+    let shown = env::var("PMD_SHOW").unwrap_or_default();
+    for number in shown.split(',').filter_map(|n| n.parse::<usize>().ok()) {
+        let example = &examples()[number - 1];
+        let ours = match parse(&file(example)) {
+            Ok(document) => outline(&document.body),
+            Err(error) => format!("refused {}", error.code),
+        };
+        println!(
+            "{number}: {example:?}\n  CommonMark {}\n  PMD        {ours}",
+            commonmark(example)
+        );
+    }
     let readings: Vec<String> = examples().iter().map(|example| reading(example)).collect();
     let count = |start: &str| readings.iter().filter(|r| r.starts_with(start)).count();
     let valid = |word: &str| readings.iter().filter(|r| *r == word).count();
