@@ -49,8 +49,10 @@ enum Closed {
 pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     let b = src.as_bytes();
     let mut nodes: Vec<Node<'_>> = Vec::new();
-    // Indices in `nodes` of brackets that are still open.
-    let mut brackets: Vec<usize> = Vec::new();
+    // Indices in `nodes` of brackets that are still open, and whether each
+    // can still be closed: the bracket of a link cannot once a link has come
+    // after it, since a link holds no link.
+    let mut brackets: Vec<(usize, bool)> = Vec::new();
     let mut text = String::new();
     // no_closer[n]: no run of exactly n backticks remains ahead.
     let mut no_closer: Vec<bool> = Vec::new();
@@ -122,13 +124,13 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             }
             b'!' if b.get(pos + 1) == Some(&b'[') => {
                 flush(&mut nodes, &mut text);
-                brackets.push(nodes.len());
+                brackets.push((nodes.len(), true));
                 nodes.push(Node::Open(Opener::Image));
                 pos += 2;
             }
             b'[' => {
                 flush(&mut nodes, &mut text);
-                brackets.push(nodes.len());
+                brackets.push((nodes.len(), true));
                 nodes.push(Node::Open(Opener::Link));
                 pos += 1;
             }
@@ -155,7 +157,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     pos = after + len;
                 } else if !name.is_empty() && b.get(after) == Some(&b'[') {
                     flush(&mut nodes, &mut text);
-                    brackets.push(nodes.len());
+                    brackets.push((nodes.len(), true));
                     nodes.push(Node::Open(Opener::Directive(name)));
                     pos = after + 1;
                 } else {
@@ -164,7 +166,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                 }
             }
             b']' => {
-                let Some(open) = brackets.pop() else {
+                let Some((open, active)) = brackets.pop() else {
                     text.push(']');
                     pos += 1;
                     continue;
@@ -173,7 +175,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     Node::Open(opener) => opener,
                     _ => Opener::Link,
                 };
-                let closed = if depth(&nodes[open + 1..]) >= MAX_DEPTH {
+                let closed = if !active || depth(&nodes[open + 1..]) >= MAX_DEPTH {
                     None
                 } else {
                     match opener {
@@ -198,7 +200,10 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                         nodes.pop();
                         let content = resolve_emphasis(inner);
                         let inline = match closed {
-                            Closed::Link(target) => Inline::Link { target, content },
+                            Closed::Link(target) => {
+                                no_link_around(&nodes, &mut brackets);
+                                Inline::Link { target, content }
+                            }
                             Closed::Image(target) => Inline::Image {
                                 target,
                                 alt: plain_text(&content),
@@ -233,6 +238,14 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     }
     flush(&mut nodes, &mut text);
     resolve_emphasis(nodes)
+}
+
+/// A link has come: the brackets of links that are open around it close
+/// nothing any more.
+fn no_link_around(nodes: &[Node<'_>], brackets: &mut [(usize, bool)]) {
+    for (open, active) in brackets {
+        *active &= !matches!(nodes[*open], Node::Open(Opener::Link));
+    }
 }
 
 /// The length of the directive name that `b` starts with: `[a-z][a-z0-9-]*`.
@@ -525,10 +538,6 @@ mod tests {
                 alt: "alt text".to_string()
             }]
         );
-        assert_eq!(
-            parse_inlines("[a [b](#b) c](#a)"),
-            [link("#a", vec![t("a "), link("#b", vec![t("b")]), t(" c")])]
-        );
     }
 
     fn directive(name: &str, attrs: &str, content: Vec<Inline>) -> Inline {
@@ -620,6 +629,39 @@ mod tests {
     }
 
     #[test]
+    fn a_link_holds_no_link() {
+        // Of two links, one in the other, the inner one is the link.
+        assert_eq!(
+            parse_inlines("[a [b](x:1) c](x:2)"),
+            [t("[a "), link("x:1", vec![t("b")]), t(" c](x:2)")]
+        );
+        // An image holds a link, and a link holds an image.
+        assert_eq!(
+            parse_inlines("[![a](asset:i)](x:1)"),
+            [link(
+                "x:1",
+                vec![Image {
+                    target: "asset:i".to_string(),
+                    alt: "a".to_string()
+                }]
+            )]
+        );
+        // A directive holds a link, and a link after it is one too.
+        assert_eq!(
+            parse_inlines(":span[[a](x:1)] [b](x:2)"),
+            [
+                Directive {
+                    name: "span".to_string(),
+                    attrs: Attrs::default(),
+                    content: vec![link("x:1", vec![t("a")])]
+                },
+                t(" "),
+                link("x:2", vec![t("b")])
+            ]
+        );
+    }
+
+    #[test]
     fn brackets_without_a_target_are_text() {
         assert_eq!(
             parse_inlines("[a] and [b](has space) ![c]"),
@@ -656,7 +698,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_stays_flat() {
-        let deep = format!("{}x{}", "[".repeat(100), "](#a)".repeat(100));
+        // A link holds no link, so the links are each in a directive.
+        let deep = format!("{}x{}", ":a[[".repeat(100), "](#a)]".repeat(100));
         fn height(inlines: &[Inline]) -> usize {
             inlines
                 .iter()

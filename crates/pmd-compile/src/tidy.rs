@@ -23,6 +23,8 @@ const LAST_NUMBER: u64 = 999_999_999;
 /// - **Lines:** no space stands at the start or the end of a line, and a
 ///   heading or a cell is on one line: a line break in it is a space.
 /// - **Code:** a code span is on one line, and two that touch are one.
+/// - **Links:** a link inside a link is the text that it holds, and the outer
+///   one is the link.
 /// - **Tables:** every row has as many cells as the table has columns.
 /// - **Nothing:** what holds nothing is left out: a paragraph, a list, a
 ///   code span, a stretch of emphasis, and a link or an image with no
@@ -262,6 +264,7 @@ fn settled(content: Vec<Inline>, one_line: bool) -> Vec<Inline> {
 struct Within {
     emph: bool,
     strong: bool,
+    link: bool,
 }
 
 /// The inlines with nothing empty, nothing that touches another of its
@@ -305,10 +308,16 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
                 }
             }
             Inline::Link { target, content } => {
-                let content = settle(content, one_line, within);
+                let inside = Within {
+                    link: true,
+                    ..within
+                };
+                let content = settle(content, one_line, inside);
                 match address(&target) {
-                    Some(target) => push(&mut out, Inline::Link { target, content }),
-                    None => content
+                    Some(target) if !within.link => {
+                        push(&mut out, Inline::Link { target, content });
+                    }
+                    _ => content
                         .into_iter()
                         .for_each(|inline| push(&mut out, inline)),
                 }

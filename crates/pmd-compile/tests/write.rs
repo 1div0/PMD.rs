@@ -341,6 +341,15 @@ fn tidying_makes_a_tree_that_can_be_written() {
         let tidied = tidy(vec![paragraph(content)]);
         assert_eq!(body(&tidied).unwrap(), expected);
     }
+    // A link in a link is the text it holds.
+    let link = |target: &str, content: Vec<Inline>| Inline::Link {
+        target: target.to_string(),
+        content,
+    };
+    let inner = Inline::Emph(vec![link("x:1", vec![text("b")])]);
+    let outer = link("x:2", vec![text("a "), inner, text(" c")]);
+    let tidied = tidy(vec![paragraph(vec![outer])]);
+    assert_eq!(body(&tidied).unwrap(), "[a *b* c](x:2)");
     // Nothing is left of a paragraph of spaces.
     assert!(tidy(vec![paragraph(vec![text("  "), Inline::SoftBreak])]).is_empty());
     // Two lists that follow each other stay two, each with a mark of its own.
