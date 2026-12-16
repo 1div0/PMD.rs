@@ -87,6 +87,8 @@ fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
         ("+", r"\+"),
         ("| no | table |", r"\| no | table |"),
         (":: note", r"\:: note"),
+        ("~~~ no code", r"\~~~ no code"),
+        ("~~ no code", "~~ no code"),
         ("%PMD:end", r"\%PMD:end"),
     ] {
         assert_eq!(written(vec![text(line)]), expected);

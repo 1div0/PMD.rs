@@ -522,6 +522,7 @@ fn guarded(line: &str) -> String {
         || line == "+"
         || line == "-"
         || rule
+        || line.starts_with("~~~")
         || line.starts_with("::")
         || line.starts_with("%PMD:");
     match (first, numbered) {

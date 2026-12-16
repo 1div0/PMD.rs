@@ -14,7 +14,8 @@ struct Line<'a> {
 
 /// What a non-blank line starts.
 enum Start<'a> {
-    Fence(usize, &'a str),
+    /// The character of a code block's fence, how many open it, and its info string.
+    Fence(u8, usize, &'a str),
     Container(usize),
     Leaf(String, Attrs),
     Heading(u8, &'a str),
@@ -81,9 +82,9 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
             continue;
         }
         let kind = match classify(lines, i, false, &none)? {
-            Start::Fence(n, info) => {
+            Start::Fence(ch, n, info) => {
                 let close = (i + 1..lines.len())
-                    .find(|&j| is_closer(lines[j].text, b'`', n))
+                    .find(|&j| is_closer(lines[j].text, ch, n))
                     .ok_or_else(|| {
                         Error::new(no, "unclosed-fence", "code block is never closed")
                     })?;
@@ -215,8 +216,8 @@ fn classify<'a>(
             "unexpected indentation: only content nested in a list item is indented, by exactly the width of its marker",
         ));
     }
-    if let Some((n, info)) = fence_open(t) {
-        return Ok(Start::Fence(n, info));
+    if let Some((ch, n, info)) = fence_open(t) {
+        return Ok(Start::Fence(ch, n, info));
     }
     let colons = run(t, b':');
     if colons >= 3 {
@@ -273,7 +274,6 @@ fn run(t: &str, ch: u8) -> usize {
     t.bytes().take_while(|&b| b == ch).count()
 }
 
-/// An opening code fence: three or more backticks, then an info string.
 /// A line of a code block as the block holds it. A line that begins with
 /// backslashes and then `%PMD:` holds one backslash fewer, which is how a
 /// code block shows a section marker.
@@ -286,16 +286,21 @@ fn code_line(t: &str) -> &str {
     }
 }
 
-fn fence_open(t: &str) -> Option<(usize, &str)> {
-    let n = run(t, b'`');
+/// The line that opens a code block: three or more backticks or tildes, then
+/// an info string, which holds no backtick after backticks. It gives the
+/// character, how many there are, and the info string.
+fn fence_open(t: &str) -> Option<(u8, usize, &str)> {
+    let ch = *t.as_bytes().first().filter(|b| matches!(b, b'`' | b'~'))?;
+    let n = run(t, ch);
     let info = t[n..].trim();
-    (n >= 3 && !info.contains('`')).then_some((n, info))
+    (n >= 3 && !(ch == b'`' && info.contains('`'))).then_some((ch, n, info))
 }
 
-/// A line made of exactly `n` repetitions of `ch`.
+/// A line that closes a code block opened by `n` of `ch`: at least as many
+/// of them, and nothing else.
 fn is_closer(t: &str, ch: u8, n: usize) -> bool {
     let t = t.trim_end();
-    t.len() == n && run(t, ch) == n
+    t.len() >= n && run(t, ch) == t.len()
 }
 
 /// The level of a heading and what follows its hashes: a space or a tab
@@ -341,16 +346,16 @@ fn directive_head(rest: &str) -> Option<(String, Attrs)> {
 /// Finds the line of colons that closes a directive whose content starts at
 /// `from`, stepping over nested directives and code blocks.
 fn find_directive_close(lines: &[Line<'_>], from: usize) -> Option<usize> {
-    let mut fence: Option<usize> = None;
+    let mut fence: Option<(u8, usize)> = None;
     let mut open = 0usize;
     for (j, line) in lines.iter().enumerate().skip(from) {
         let t = line.text;
-        if let Some(n) = fence {
-            if is_closer(t, b'`', n) {
+        if let Some((ch, n)) = fence {
+            if is_closer(t, ch, n) {
                 fence = None;
             }
-        } else if let Some((n, _)) = fence_open(t) {
-            fence = Some(n);
+        } else if let Some((ch, n, _)) = fence_open(t) {
+            fence = Some((ch, n));
         } else if run(t, b':') >= 3 {
             if !t.trim_start_matches(':').trim().is_empty() {
                 open += 1;
@@ -773,6 +778,28 @@ mod tests {
                 Inline::SoftBreak,
                 t("+1")
             ])]
+        );
+    }
+
+    #[test]
+    fn a_code_block_is_between_backticks_or_tildes() {
+        let code = |info: &str, text: &str| BlockKind::Code {
+            info: info.to_string(),
+            text: text.to_string(),
+        };
+        // A longer line of the same character closes it, and the other does not.
+        assert_eq!(kinds("```\na\n~~~\n`````"), [code("", "a\n~~~")]);
+        assert_eq!(
+            kinds("~~~~ a `b`\n```\n~~~\n~~~~~~"),
+            [code("a `b`", "```\n~~~")]
+        );
+        // Backticks with a backtick in what follows them open no code block.
+        assert_eq!(kinds("``` a`b"), [para("``` a`b")]);
+        assert_eq!(code_of("~~~\ncode\n```"), ("unclosed-fence", 1));
+        // A directive is not closed by colons in a code block of either kind.
+        let note = kinds("::: note\n~~~\n:::\n~~~\n:::");
+        assert!(
+            matches!(&note[..], [BlockKind::Directive { children, .. }] if children.len() == 1)
         );
     }
 
