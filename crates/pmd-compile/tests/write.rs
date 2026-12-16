@@ -237,6 +237,7 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
             vec![
                 cell(vec![Inline::Link {
                     target: "https://x.test/a|b".to_string(),
+                    title: String::new(),
                     content: vec![text("x")],
                 }]),
                 cell(vec![text("1")]),
@@ -359,6 +360,7 @@ fn tidying_makes_a_tree_that_can_be_written() {
             vec![
                 Inline::Link {
                     target: " ".to_string(),
+                    title: String::new(),
                     content: vec![text("a")],
                 },
                 text(" b"),
@@ -368,6 +370,7 @@ fn tidying_makes_a_tree_that_can_be_written() {
         (
             vec![Inline::Link {
                 target: "https://x.test/a b".to_string(),
+                title: String::new(),
                 content: vec![text("a")],
             }],
             "[a](https://x.test/a%20b)",
@@ -380,6 +383,7 @@ fn tidying_makes_a_tree_that_can_be_written() {
     // A link in a link is the text it holds.
     let link = |target: &str, content: Vec<Inline>| Inline::Link {
         target: target.to_string(),
+        title: String::new(),
         content,
     };
     let inner = Inline::Emph(vec![link("x:1", vec![text("b")])]);
@@ -430,6 +434,14 @@ impl Dice {
         (0..count).map(|_| self.pick(PIECES)).collect()
     }
 
+    /// A title, for one link or image in three.
+    fn title(&mut self) -> String {
+        match self.roll(3) {
+            0 => self.text(),
+            _ => String::new(),
+        }
+    }
+
     fn attrs(&mut self) -> Attrs {
         let mut attrs = Attrs::default();
         if self.roll(3) == 0 {
@@ -464,10 +476,12 @@ impl Dice {
                 }
                 9 => Inline::Link {
                     target: format!("https://x.test/{}", self.text()),
+                    title: self.title(),
                     content: self.inlines(depth - 1),
                 },
                 _ => Inline::Image {
                     target: "asset:logo".to_string(),
+                    title: self.title(),
                     alt: self.text(),
                 },
             };
@@ -597,10 +611,57 @@ fn any_tidy_tree_is_written_as_it_is_read() {
 }
 
 #[test]
+fn a_title_is_written_between_double_quotes_on_one_line() {
+    let link = |target: &str, title: &str| Inline::Link {
+        target: target.to_string(),
+        title: title.to_string(),
+        content: vec![text("a")],
+    };
+    let titled = |target: &str, title: &str| written(vec![link(target, title)]);
+    assert_eq!(titled("x:b", "c d"), r#"[a](x:b "c d")"#);
+    assert_eq!(titled("x:b", "(c) 'd'"), r#"[a](x:b "(c) 'd'")"#);
+    assert_eq!(
+        titled("x:b", r#"c "d" \ `e` &amp; &"#),
+        r#"[a](x:b "c \"d\" \\ \`e\` \&amp; &")"#
+    );
+    assert_eq!(titled("x:b", "c\n# d"), r#"[a](x:b "c&#10;# d")"#);
+    assert_eq!(titled("x:b c", "d"), r#"[a](<x:b c> "d")"#);
+    // An empty target before a title, or the title would be read as it.
+    assert_eq!(titled("", "c"), r#"[a](<> "c")"#);
+    let image = Inline::Image {
+        target: "asset:p".to_string(),
+        title: "c".to_string(),
+        alt: "a".to_string(),
+    };
+    assert_eq!(written(vec![image]), r#"![a](asset:p "c")"#);
+    // In a cell, a pipe of the title would end the cell.
+    let cell = |content: Vec<Inline>| Cell {
+        content,
+        plain: false,
+        join: None,
+    };
+    let row = TableRow {
+        line: 0,
+        attrs: Attrs::default(),
+        cells: vec![cell(vec![link("x:b", r"c | d \| e")])],
+    };
+    let table = BlockKind::Table {
+        align: vec![Align::None],
+        head: vec![row],
+        rows: Vec::new(),
+    };
+    assert_eq!(
+        body(&[block(table)]).unwrap(),
+        "| [a](x:b \"c \\| d \\\\\\| e\") |\n|---|"
+    );
+}
+
+#[test]
 fn a_target_is_written_so_that_it_is_read_whole() {
     let to = |target: &str| {
         written(vec![Inline::Link {
             target: target.to_string(),
+            title: String::new(),
             content: vec![text("a")],
         }])
     };

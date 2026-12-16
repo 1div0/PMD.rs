@@ -271,7 +271,9 @@ impl<'d> Checker<'d, '_> {
                     }
                     self.inlines(content, line);
                 }
-                Inline::Link { target, content } => {
+                Inline::Link {
+                    target, content, ..
+                } => {
                     self.target(target, false, line);
                     self.inlines(content, line);
                 }

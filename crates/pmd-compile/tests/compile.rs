@@ -93,7 +93,7 @@ fn the_loose_forms_of_markdown_are_written_in_the_one_form_of_pmd() {
         ("a  \nb\\\nc", "a\\\nb\\\nc"),
         (
             "[a][r] [r] [b](<https://x.test/a b> 'title')\n\n[r]: https://x.test/r",
-            "[a](https://x.test/r) [r](https://x.test/r) [b](https://x.test/a%20b)",
+            "[a](https://x.test/r) [r](https://x.test/r) [b](https://x.test/a%20b \"title\")",
         ),
         (
             "<https://x.test> <a@x.test>",
@@ -204,8 +204,7 @@ fn the_title_is_the_first_heading_if_the_front_matter_has_none() {
 fn an_image_in_a_file_is_embedded() {
     let markdown = "![A chart](chart.svg) ![Again](chart.svg \"title\")\n\n![Spaced](img/my%20chart.svg) ![](dot.png)";
     let file = compiled(markdown).text;
-    let expected =
-        "![A chart](asset:chart) ![Again](asset:chart)\n\n![Spaced](asset:my-chart) ![](asset:dot)";
+    let expected = "![A chart](asset:chart) ![Again](asset:chart \"title\")\n\n![Spaced](asset:my-chart) ![](asset:dot)";
     assert_eq!(section(&file, "body"), expected);
     assert_eq!(assets(&file), ["chart", "my-chart", "dot", "serif-regular"]);
     assert_eq!(

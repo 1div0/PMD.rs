@@ -214,15 +214,27 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str("\"code\",\"text\":");
             string(s, text);
         }
-        Inline::Link { target, content } => {
+        Inline::Link {
+            target,
+            title,
+            content,
+        } => {
             s.push_str("\"link\",\"target\":");
             string(s, target);
+            if !title.is_empty() {
+                s.push_str(",\"title\":");
+                string(s, title);
+            }
             s.push_str(",\"content\":");
             inlines(s, content);
         }
-        Inline::Image { target, alt } => {
+        Inline::Image { target, title, alt } => {
             s.push_str("\"image\",\"target\":");
             string(s, target);
+            if !title.is_empty() {
+                s.push_str(",\"title\":");
+                string(s, title);
+            }
             s.push_str(",\"alt\":");
             string(s, alt);
         }

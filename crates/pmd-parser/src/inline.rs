@@ -43,10 +43,11 @@ impl Opener<'_> {
     }
 }
 
-/// What a closing bracket completed, apart from its content.
+/// What a closing bracket completed, apart from its content. A link and an
+/// image have a target and a title.
 enum Closed {
-    Link(String),
-    Image(String),
+    Link(String, String),
+    Image(String, String),
     Directive(String, Attrs),
 }
 
@@ -185,10 +186,12 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                 } else {
                     match opener {
                         Opener::Link => {
-                            destination(src, pos + 1).map(|(to, end)| (Closed::Link(to), end))
+                            let found = destination(src, pos + 1);
+                            found.map(|(to, title, end)| (Closed::Link(to, title), end))
                         }
                         Opener::Image => {
-                            destination(src, pos + 1).map(|(to, end)| (Closed::Image(to), end))
+                            let found = destination(src, pos + 1);
+                            found.map(|(to, title, end)| (Closed::Image(to, title), end))
                         }
                         // Its attribute block is optional.
                         Opener::Directive(name) => {
@@ -205,12 +208,17 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                         nodes.pop();
                         let content = resolve_emphasis(inner);
                         let inline = match closed {
-                            Closed::Link(target) => {
+                            Closed::Link(target, title) => {
                                 around = brackets.len();
-                                Inline::Link { target, content }
+                                Inline::Link {
+                                    target,
+                                    title,
+                                    content,
+                                }
                             }
-                            Closed::Image(target) => Inline::Image {
+                            Closed::Image(target, title) => Inline::Image {
                                 target,
+                                title,
                                 alt: plain_text(&content),
                             },
                             Closed::Directive(name, attrs) => Inline::Directive {
@@ -251,7 +259,13 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     flush(&mut nodes, &mut text);
                     around = brackets.len();
                     let content = vec![Inline::Text(src[pos + 1..pos + len - 1].to_string())];
-                    nodes.push(Node::Inline(Inline::Link { target, content }, 1));
+                    let title = String::new();
+                    let link = Inline::Link {
+                        target,
+                        title,
+                        content,
+                    };
+                    nodes.push(Node::Inline(link, 1));
                     pos += len;
                 }
                 None => {
@@ -394,11 +408,13 @@ fn code_text(raw: &str) -> String {
     }
 }
 
-/// The target of a link or of an image, in the parentheses that start at
-/// `at`: the target, and where the text goes on after them. The target is
+/// The target of a link or of an image and its title, in the parentheses
+/// that start at `at`: the target, the title, which is empty if there is
+/// none, and where the text goes on after the parentheses. The target is
 /// written as it is or between `<` and `>`, and spaces, tabs and one line
-/// end may stand before it and after it.
-fn destination(src: &str, at: usize) -> Option<(String, usize)> {
+/// end may stand before it and after it. The title comes after them, between
+/// double quotes, single quotes or parentheses.
+fn destination(src: &str, at: usize) -> Option<(String, String, usize)> {
     let b = src.as_bytes();
     if b.get(at) != Some(&b'(') {
         return None;
@@ -462,8 +478,33 @@ fn destination(src: &str, at: usize) -> Option<(String, usize)> {
             return None;
         }
     }
-    let i = skip_blank(b, i);
-    (b.get(i) == Some(&b')')).then_some((out, i + 1))
+    let mut title = String::new();
+    let after = skip_blank(b, i);
+    if b.get(after) == Some(&b')') {
+        return Some((out, title, after + 1));
+    }
+    // The mark that closes the title. Something stands between the target
+    // and the title.
+    let close = match *b.get(after)? {
+        b'(' => b')',
+        quote @ (b'"' | b'\'') => quote,
+        _ => return None,
+    };
+    if after == i {
+        return None;
+    }
+    i = after + 1;
+    loop {
+        match *b.get(i)? {
+            mark if mark == close => break,
+            b'(' if close == b')' => return None,
+            // No line of a title is blank.
+            b'\n' if b.get(skip_blank(b, i)) == Some(&b'\n') => return None,
+            _ => one(&mut title, &mut i),
+        }
+    }
+    let i = skip_blank(b, i + 1);
+    (b.get(i) == Some(&b')')).then_some((out, title, i + 1))
 }
 
 /// Where the spaces, the tabs and the one line end that start at `at` end.
@@ -641,6 +682,7 @@ mod tests {
     fn link(target: &str, content: Vec<Inline>) -> Inline {
         Link {
             target: target.to_string(),
+            title: String::new(),
             content,
         }
     }
@@ -786,6 +828,7 @@ mod tests {
             parse_inlines("![alt *text*](asset:chart)"),
             [Image {
                 target: "asset:chart".to_string(),
+                title: String::new(),
                 alt: "alt text".to_string()
             }]
         );
@@ -836,6 +879,7 @@ mod tests {
             parse_inlines("![a :k[b] c](asset:p)"),
             [Image {
                 target: "asset:p".to_string(),
+                title: String::new(),
                 alt: "a b c".to_string()
             }]
         );
@@ -893,6 +937,7 @@ mod tests {
                 "x:1",
                 vec![Image {
                     target: "asset:i".to_string(),
+                    title: String::new(),
                     alt: "a".to_string()
                 }]
             )]
@@ -995,6 +1040,65 @@ mod tests {
     }
 
     #[test]
+    fn a_link_and_an_image_may_have_a_title() {
+        let titled = |title: &str| {
+            [Link {
+                target: "b".to_string(),
+                title: title.to_string(),
+                content: vec![t("a")],
+            }]
+        };
+        assert_eq!(parse_inlines(r#"[a](b "c d")"#), titled("c d"));
+        assert_eq!(parse_inlines("[a](b 'c d')"), titled("c d"));
+        assert_eq!(parse_inlines("[a](b (c d))"), titled("c d"));
+        assert_eq!(parse_inlines("[a](<b>\n  \"c\"  )"), titled("c"));
+        assert_eq!(parse_inlines("[a](b \"c\nd\")"), titled("c\nd"));
+        // The mark that closes a title is in it after a backslash, and
+        // the other marks as they are.
+        assert_eq!(
+            parse_inlines(r#"[a](b "c \"d\" &amp; 'e'")"#),
+            titled("c \"d\" & 'e'")
+        );
+        assert_eq!(
+            parse_inlines(r#"[a](b 'c \'d\' "e"')"#),
+            titled("c 'd' \"e\"")
+        );
+        assert_eq!(parse_inlines(r"[a](b (c \(d\)))"), titled("c (d)"));
+        // An empty title is none.
+        assert_eq!(parse_inlines(r#"[a](b "")"#), titled(""));
+        assert_eq!(
+            parse_inlines(r#"![a](asset:p "c")"#),
+            [Image {
+                target: "asset:p".to_string(),
+                title: "c".to_string(),
+                alt: "a".to_string()
+            }]
+        );
+        // Straight after a target that is written as it is, quotes are of
+        // the target.
+        assert_eq!(
+            parse_inlines(r#"[a](b"c")"#),
+            [link("b\"c\"", vec![t("a")])]
+        );
+        // What is no title: one with nothing between the target and it, with
+        // text after it, with a parenthesis in parentheses, with a blank
+        // line, or left open.
+        for text in [
+            r#"[a](<b>"c")"#,
+            r#"[a](b "c" d)"#,
+            "[a](b (c (d)))",
+            "[a](b \"c\n\nd\")",
+            "[a](b \"c\n  \nd\")",
+            r#"[a](b "c)"#,
+        ] {
+            assert!(
+                !matches!(parse_inlines(text).as_slice(), [Link { .. }]),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn breaks() {
         assert_eq!(
             parse_inlines("a \n  b\\\nc  \nd\t\ne"),
@@ -1073,6 +1177,12 @@ mod tests {
             "[a](<".repeat(n),
             "[a]( ".repeat(n),
             "[a](\n".repeat(n),
+            "[a](b \"".repeat(n),
+            "[a](b '".repeat(n),
+            "[a](b (".repeat(n),
+            "[a](b \"\\\" ".repeat(n),
+            "[a](b \"\n \n".repeat(n),
+            format!("[a](b \"{}", "c\n".repeat(n)),
             format!("{}{}", "[a]".repeat(n), "(<b".repeat(n)),
             "&".repeat(n),
             "&#".repeat(n),

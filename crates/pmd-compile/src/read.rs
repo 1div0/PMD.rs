@@ -324,6 +324,7 @@ impl<'a> Reader<'a> {
                 }
                 Event::FootnoteReference(label) => out.push(Inline::Link {
                     target: format!("#{}", footnote_id(&label)),
+                    title: String::new(),
                     content: vec![Inline::Text(format!("[{label}]"))],
                 }),
                 Event::Start(Tag::Emphasis) => {
@@ -339,6 +340,7 @@ impl<'a> Reader<'a> {
                 Event::Start(Tag::Link {
                     link_type,
                     dest_url,
+                    title,
                     ..
                 }) => {
                     let content = self.inlines();
@@ -347,13 +349,21 @@ impl<'a> Reader<'a> {
                         LinkType::Email if !dest_url.contains(':') => format!("mailto:{dest_url}"),
                         _ => dest_url.to_string(),
                     };
-                    out.push(Inline::Link { target, content });
+                    let title = title.to_string();
+                    out.push(Inline::Link {
+                        target,
+                        title,
+                        content,
+                    });
                 }
-                Event::Start(Tag::Image { dest_url, .. }) => {
+                Event::Start(Tag::Image {
+                    dest_url, title, ..
+                }) => {
                     let content = self.inlines();
                     self.end();
                     out.push(Inline::Image {
                         target: dest_url.to_string(),
+                        title: title.to_string(),
                         alt: plain(&content),
                     });
                 }

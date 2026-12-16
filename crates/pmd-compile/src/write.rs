@@ -475,18 +475,22 @@ fn run(out: &mut String, inlines: &[Inline], place: Place) {
             }
             Inline::Code(text) if place.cell => code(out, &text.replace('|', "\\|")),
             Inline::Code(text) => code(out, text),
-            Inline::Link { target, content } => {
+            Inline::Link {
+                target,
+                title,
+                content,
+            } => {
                 out.push('[');
                 run(out, content, inside);
                 out.push_str("](");
-                destination(out, target, place);
+                destination(out, target, title, place);
                 out.push(')');
             }
-            Inline::Image { target, alt } => {
+            Inline::Image { target, title, alt } => {
                 out.push_str("![");
                 escaped(out, alt, inside, false);
                 out.push_str("](");
-                destination(out, target, place);
+                destination(out, target, title, place);
                 out.push(')');
             }
             Inline::Directive {
@@ -665,11 +669,13 @@ fn code(out: &mut String, text: &str) {
     out.push_str(&ticks);
 }
 
-/// The target of a link or of an image, with a backslash before each
-/// character that would otherwise end it or be read with what follows. A
-/// target that holds a space or a tab is written between `<` and `>`.
-fn destination(out: &mut String, target: &str, place: Place) {
-    let angled = target.contains([' ', '\t']);
+/// The target of a link or of an image and its title, with a backslash
+/// before each character that would otherwise end them or be read with what
+/// follows. A target that holds a space or a tab is written between `<` and
+/// `>`, and so is an empty one before a title, which would be read as the
+/// target. The title is between double quotes, on one line.
+fn destination(out: &mut String, target: &str, title: &str, place: Place) {
+    let angled = target.contains([' ', '\t']) || target.is_empty() && !title.is_empty();
     if angled {
         out.push('<');
     }
@@ -691,6 +697,20 @@ fn destination(out: &mut String, target: &str, place: Place) {
     if angled {
         out.push('>');
     }
+    if title.is_empty() {
+        return;
+    }
+    out.push_str(" \"");
+    for (at, ch) in title.char_indices() {
+        match ch {
+            '\n' => out.push_str("&#10;"),
+            '"' | '\\' | '`' => out.extend(['\\', ch]),
+            '|' if place.cell => out.push_str("\\|"),
+            '&' if names_a_character(&title[at + 1..]) => out.push_str("\\&"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
 }
 
 /// An attribute block, or nothing if there are no attributes.

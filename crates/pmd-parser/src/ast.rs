@@ -383,10 +383,14 @@ pub enum Inline {
     Code(String),
     Link {
         target: String,
+        /// The title of the link, which is empty if it has none.
+        title: String,
         content: Vec<Inline>,
     },
     Image {
         target: String,
+        /// The title of the image, which is empty if it has none.
+        title: String,
         alt: String,
     },
     /// An inline directive: `:name[content]{attributes}`.

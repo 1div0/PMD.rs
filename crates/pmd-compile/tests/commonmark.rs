@@ -40,6 +40,14 @@ fn file(markdown: &str) -> String {
     format!("%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n{body}\n%PMD:end\n")
 }
 
+/// A target, and its title after it if it has one.
+fn titled(target: &str, title: &str) -> String {
+    match title {
+        "" => quoted(target),
+        _ => format!("{} {}", quoted(target), quoted(title)),
+    }
+}
+
 fn quoted(text: &str) -> String {
     let text = text
         .replace('\\', "\\\\")
@@ -143,11 +151,15 @@ fn commonmark(markdown: &str) -> String {
                     } => {
                         write!(out, "a({})[ ", quoted(&format!("mailto:{dest_url}"))).unwrap();
                     }
-                    Tag::Link { dest_url, .. } => {
-                        write!(out, "a({})[ ", quoted(&dest_url)).unwrap();
+                    Tag::Link {
+                        dest_url, title, ..
+                    } => {
+                        write!(out, "a({})[ ", titled(&dest_url, &title)).unwrap();
                     }
-                    Tag::Image { dest_url, .. } => {
-                        write!(out, "img({})[ ", quoted(&dest_url)).unwrap();
+                    Tag::Image {
+                        dest_url, title, ..
+                    } => {
+                        write!(out, "img({})[ ", titled(&dest_url, &title)).unwrap();
                     }
                     other => write!(out, "other({other:?})[ ").unwrap(),
                 }
@@ -241,11 +253,16 @@ fn inlines(content: &[Inline]) -> String {
                     Inline::Strong(content) => {
                         write!(out, "strong[ {}] ", inlines(content)).unwrap();
                     }
-                    Inline::Link { target, content } => {
-                        write!(out, "a({})[ {}] ", quoted(target), inlines(content)).unwrap();
+                    Inline::Link {
+                        target,
+                        title,
+                        content,
+                    } => {
+                        let to = titled(target, title);
+                        write!(out, "a({to})[ {}] ", inlines(content)).unwrap();
                     }
-                    Inline::Image { target, alt } => {
-                        write!(out, "img({})[ ", quoted(target)).unwrap();
+                    Inline::Image { target, title, alt } => {
+                        write!(out, "img({})[ ", titled(target, title)).unwrap();
                         if !alt.is_empty() {
                             write!(out, "t{} ", quoted(alt)).unwrap();
                         }

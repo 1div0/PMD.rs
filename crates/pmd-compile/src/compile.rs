@@ -568,7 +568,11 @@ impl Targets<'_, '_> {
                     self.note(line, note.to_string());
                     out.push(Inline::Text(text));
                 }
-                Inline::Link { target, content } => {
+                Inline::Link {
+                    target,
+                    title,
+                    content,
+                } => {
                     let content = self.inlines(content, line, cell)?;
                     let kept = match target.strip_prefix('#') {
                         Some(id) if self.named.iter().any(|named| named == id) => true,
@@ -580,7 +584,11 @@ impl Targets<'_, '_> {
                         None => has_scheme(&target),
                     };
                     if kept {
-                        out.push(Inline::Link { target, content });
+                        out.push(Inline::Link {
+                            target,
+                            title,
+                            content,
+                        });
                         continue;
                     }
                     let why = if target.starts_with('#') {
@@ -594,9 +602,9 @@ impl Targets<'_, '_> {
                     );
                     out.extend(content);
                 }
-                Inline::Image { target, alt } => {
+                Inline::Image { target, title, alt } => {
                     if target.starts_with("asset:") {
-                        out.push(Inline::Image { target, alt });
+                        out.push(Inline::Image { target, title, alt });
                     } else if has_scheme(&target) {
                         let note = format!(
                             "the image at `{target}` is not in a file to embed: it is left as a link"
@@ -609,6 +617,7 @@ impl Targets<'_, '_> {
                         };
                         out.push(Inline::Link {
                             target,
+                            title,
                             content: vec![Inline::Text(shown)],
                         });
                     } else {
@@ -622,6 +631,7 @@ impl Targets<'_, '_> {
                         })?;
                         out.push(Inline::Image {
                             target: format!("asset:{id}"),
+                            title,
                             alt,
                         });
                     }

@@ -1,6 +1,6 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
-# Written by the test `commonmark`. Of 652: read the same 442, read as something else 155,
-# refused for their syntax 55. Of those that are read, 42 are not valid, for the
+# Written by the test `commonmark`. Of 652: read the same 451, read as something else 146,
+# refused for their syntax 55. Of those that are read, 51 are not valid, for the
 # rule that follows the word.
 1 refused bad-indent
 2 refused bad-indent
@@ -23,7 +23,7 @@
 19 same
 20 same
 21 other
-22 other
+22 same relative-link
 23 other
 24 same
 25 same
@@ -33,7 +33,7 @@
 29 same
 30 same
 31 other
-32 other
+32 same relative-link
 33 other
 34 same
 35 same
@@ -483,7 +483,7 @@
 479 same
 480 same
 481 same
-482 other
+482 same relative-link
 483 same relative-link
 484 same relative-link
 485 same relative-link
@@ -506,12 +506,12 @@
 502 same relative-link
 503 same relative-link
 504 same relative-link
-505 other
-506 other
+505 same relative-link
+506 same relative-link
 507 same relative-link
 508 same
-509 other
-510 other
+509 same relative-link
+510 same relative-link
 511 same
 512 same relative-link
 513 same
@@ -573,14 +573,14 @@
 569 other
 570 other
 571 other
-572 other
+572 same external-image
 573 other
 574 other external-image
 575 other external-image
 576 other
 577 other
 578 same external-image
-579 other
+579 same external-image
 580 same external-image
 581 same external-image
 582 other

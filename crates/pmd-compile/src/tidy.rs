@@ -197,9 +197,20 @@ fn apart(content: Vec<Inline>) -> Vec<Inline> {
                     stretches(content, within, out);
                     continue;
                 }
-                Inline::Link { target, content } => {
+                Inline::Link {
+                    target,
+                    title,
+                    content,
+                } => {
                     let content = apart(content);
-                    (Inline::Link { target, content }, within)
+                    (
+                        Inline::Link {
+                            target,
+                            title,
+                            content,
+                        },
+                        within,
+                    )
                 }
                 Inline::Directive {
                     name,
@@ -307,7 +318,11 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
                     wrap(&mut out, content, Inline::Strong);
                 }
             }
-            Inline::Link { target, content } => {
+            Inline::Link {
+                target,
+                title,
+                content,
+            } => {
                 let inside = Within {
                     link: true,
                     ..within
@@ -315,17 +330,24 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
                 let content = settle(content, one_line, inside);
                 match address(&target) {
                     Some(target) if !within.link => {
-                        push(&mut out, Inline::Link { target, content });
+                        push(
+                            &mut out,
+                            Inline::Link {
+                                target,
+                                title,
+                                content,
+                            },
+                        );
                     }
                     _ => content
                         .into_iter()
                         .for_each(|inline| push(&mut out, inline)),
                 }
             }
-            Inline::Image { target, alt } => {
+            Inline::Image { target, title, alt } => {
                 let alt = on_one_line(&alt);
                 match address(&target) {
-                    Some(target) => push(&mut out, Inline::Image { target, alt }),
+                    Some(target) => push(&mut out, Inline::Image { target, title, alt }),
                     None => push(&mut out, Inline::Text(alt)),
                 }
             }
