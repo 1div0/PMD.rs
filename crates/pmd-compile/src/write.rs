@@ -481,6 +481,7 @@ fn guarded(line: &str) -> String {
         || line.starts_with(['>', '|'])
         || line.starts_with("+ ")
         || line.starts_with("- ")
+        || line == "+"
         || line == "-"
         || line == "---"
         || line.starts_with("::")

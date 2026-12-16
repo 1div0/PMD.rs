@@ -236,14 +236,7 @@ fn classify<'a>(
     if t.starts_with('>') {
         return Ok(Start::Quote);
     }
-    if t.starts_with("* ") || t.starts_with("+ ") {
-        return Err(Error::new(
-            no,
-            "bad-list-marker",
-            "list items start with `- `; escape the first character with `\\` to write it literally",
-        ));
-    }
-    if let Some((number, width)) = list_marker(t) {
+    if let Some((_, number, width)) = list_marker(t) {
         let empty = t.len() <= width;
         if !in_paragraph || !empty && number.is_none_or(|n| n == 1) {
             return Ok(Start::List);
@@ -342,22 +335,24 @@ fn find_directive_close(lines: &[Line<'_>], from: usize) -> Option<usize> {
     None
 }
 
-/// A list marker at the start of `t`: its number, if ordered, and its width.
-fn list_marker(t: &str) -> Option<(Option<u64>, usize)> {
-    if t.starts_with("- ") || t == "-" {
-        return Some((None, 2));
+/// A list marker at the start of `t`: its character, which is the one after
+/// the digits if it has a number, the number, and its width. Items are of
+/// one list as long as their markers have the same character.
+fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
+    let b = t.as_bytes();
+    if let [mark @ (b'-' | b'*' | b'+')] | [mark @ (b'-' | b'*' | b'+'), b' ', ..] = b {
+        return Some((*mark, None, 2));
     }
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
     let rest = &t[digits..];
     if (1..=9).contains(&digits) && (rest.starts_with(". ") || rest == ".") {
-        return Some((t[..digits].parse().ok(), digits + 2));
+        return Some((b'.', t[..digits].parse().ok(), digits + 2));
     }
     None
 }
 
 fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKind, usize), Error> {
-    let first = list_marker(lines[start].text).and_then(|(number, _)| number);
-    let ordered = first.is_some();
+    let (mark, first) = list_marker(lines[start].text).map_or((b'-', None), |(m, n, _)| (m, n));
     let indented = |t: &str, w: usize| t.len() > w && t.as_bytes()[..w].iter().all(|&b| b == b' ');
     let next_content = |from: usize| (from..lines.len()).find(|&k| !is_blank(lines[k].text));
 
@@ -365,7 +360,7 @@ fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKi
     let mut j = start;
     loop {
         let Line { no, text } = lines[j];
-        let width = list_marker(text).map_or(2, |(_, w)| w);
+        let width = list_marker(text).map_or(2, |(_, _, w)| w);
         let mut item = vec![Line {
             no,
             text: &text[width.min(text.len())..],
@@ -403,9 +398,7 @@ fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKi
         }
         items.push(parse_blocks(&item, depth + 1)?);
         match next_content(j) {
-            Some(k) if list_marker(lines[k].text).is_some_and(|(n, _)| n.is_some() == ordered) => {
-                j = k
-            }
+            Some(k) if list_marker(lines[k].text).is_some_and(|(m, ..)| m == mark) => j = k,
             _ => break,
         }
     }
@@ -667,6 +660,37 @@ mod tests {
                     items: vec![vec![]]
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_bullet_is_a_hyphen_an_asterisk_or_a_plus_sign() {
+        let list = |lines: &[(usize, &str)]| BlockKind::List {
+            start: None,
+            items: lines
+                .iter()
+                .map(|(line, text)| vec![block(*line, para(text))])
+                .collect(),
+        };
+        // Another bullet starts another list, with a blank line or with none.
+        assert_eq!(
+            kinds("* a\n* b\n+ c\n\n+ d\n\n- e"),
+            [
+                list(&[(1, "a"), (2, "b")]),
+                list(&[(3, "c"), (5, "d")]),
+                list(&[(7, "e")])
+            ]
+        );
+        assert_eq!(kinds("text\n* a"), [para("text"), list(&[(2, "a")])]);
+        // With no space after it, an asterisk or a plus sign is text.
+        assert_eq!(
+            kinds("*a* and\n+1"),
+            [BlockKind::Paragraph(vec![
+                Inline::Emph(vec![t("a")]),
+                t(" and"),
+                Inline::SoftBreak,
+                t("+1")
+            ])]
         );
     }
 
@@ -958,7 +982,6 @@ mod tests {
         assert_eq!(code_of("::: Not Valid"), ("bad-directive", 1));
         assert_eq!(code_of("- a\n    - b"), ("bad-indent", 2));
         assert_eq!(code_of("    indented code"), ("bad-indent", 1));
-        assert_eq!(code_of("text\n* item"), ("bad-list-marker", 2));
         assert_eq!(code_of("| a | b |\n|---|\n"), ("bad-table", 1));
         assert_eq!(code_of("| a |\n|---|\n| 1 | 2 |"), ("bad-table", 3));
         assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));

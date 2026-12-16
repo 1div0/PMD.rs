@@ -317,7 +317,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 24] = [
+const PIECES: [&str; 26] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -329,6 +329,8 @@ const PIECES: [&str; 24] = [
     "|:--|--:|",
     "| one cell |",
     "- an item",
+    "* an item of another list",
+    "+ a third list\n+ with two items",
     "- an item\n  more of the item\n\n  - an item inside",
     "1. the first\n2. the second\n   more of it",
     "2. the second",
