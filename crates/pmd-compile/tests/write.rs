@@ -226,6 +226,17 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
 }
 
 #[test]
+fn an_angle_bracket_that_would_start_an_address_is_escaped() {
+    for (line, expected) in [
+        ("<https://example.org/>", r"\<https://example.org/>"),
+        ("<me@example.org> and <b>", r"\<me@example.org> and <b>"),
+        ("a < b > c, 1<2", "a < b > c, 1<2"),
+    ] {
+        assert_eq!(written(vec![text(line)]), expected);
+    }
+}
+
+#[test]
 fn a_hash_at_the_end_of_a_heading_is_escaped() {
     let heading = |word: &str| {
         block(BlockKind::Heading {

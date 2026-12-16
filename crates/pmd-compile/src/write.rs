@@ -473,6 +473,13 @@ fn escaped(out: &mut String, text: &str, place: Place, link: bool) {
             // of a link is what comes in parentheses after it.
             ']' => place.bracketed || rest.starts_with('('),
             '|' => place.cell,
+            // It can start an address: a colon or an at sign comes before
+            // the next `>`, and no space does.
+            '<' => rest
+                .split([' ', '\n', '<'])
+                .next()
+                .and_then(|run| run.split_once('>'))
+                .is_some_and(|(address, _)| address.contains([':', '@'])),
             '{' => place.heading,
             // Before the bracket of a link, it makes the link an image.
             '!' => rest.is_empty() && link,

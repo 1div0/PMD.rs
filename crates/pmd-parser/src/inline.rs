@@ -229,9 +229,26 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     }
                 }
             }
+            b'<' => match address(&src[pos..]) {
+                Some((target, len)) => {
+                    flush(&mut nodes, &mut text);
+                    around = brackets.len();
+                    let content = vec![Inline::Text(src[pos + 1..pos + len - 1].to_string())];
+                    nodes.push(Node::Inline(Inline::Link { target, content }, 1));
+                    pos += len;
+                }
+                None => {
+                    text.push('<');
+                    pos += 1;
+                }
+            },
             _ => {
-                let special =
-                    |c: &u8| matches!(c, b'\\' | b'\n' | b'`' | b'*' | b'[' | b']' | b'!' | b':');
+                let special = |c: &u8| {
+                    matches!(
+                        c,
+                        b'\\' | b'\n' | b'`' | b'*' | b'[' | b']' | b'!' | b':' | b'<'
+                    )
+                };
                 let end = b[pos + 1..]
                     .iter()
                     .position(special)
@@ -243,6 +260,38 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     }
     flush(&mut nodes, &mut text);
     resolve_emphasis(nodes)
+}
+
+/// An address between `<` and `>` at the start of `s`, as CommonMark's
+/// autolinks are: its target, and the length of it all. The address is a
+/// scheme, a colon and what follows, or an e-mail address, whose target
+/// begins with `mailto:`.
+fn address(s: &str) -> Option<(String, usize)> {
+    let stop = |c: char| matches!(c, '<' | '>' | ' ') || c.is_ascii_control();
+    let end = 1 + s[1..].find(stop)?;
+    let inner = &s[1..end];
+    if !s[end..].starts_with('>') {
+        return None;
+    }
+    let b = inner.as_bytes();
+    let scheme = b
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
+        .count();
+    if (2..=32).contains(&scheme) && b[0].is_ascii_alphabetic() && b.get(scheme) == Some(&b':') {
+        return Some((inner.to_string(), end + 1));
+    }
+    let (name, host) = inner.split_once('@')?;
+    let in_name = |c: u8| c.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&c);
+    let label = |label: &str| {
+        let b = label.as_bytes();
+        (1..=63).contains(&b.len())
+            && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+            && b[0] != b'-'
+            && b[b.len() - 1] != b'-'
+    };
+    let email = !name.is_empty() && name.bytes().all(in_name) && host.split('.').all(label);
+    email.then(|| (format!("mailto:{inner}"), end + 1))
 }
 
 /// The length of the directive name that `b` starts with: `[a-z][a-z0-9-]*`.
@@ -659,6 +708,46 @@ mod tests {
     }
 
     #[test]
+    fn an_address_in_angle_brackets_is_a_link() {
+        assert_eq!(
+            parse_inlines("<https://example.org/a?b=*c*> and <me@example.org>."),
+            [
+                link(
+                    "https://example.org/a?b=*c*",
+                    vec![t("https://example.org/a?b=*c*")]
+                ),
+                t(" and "),
+                link("mailto:me@example.org", vec![t("me@example.org")]),
+                t(".")
+            ]
+        );
+        for text in [
+            "<https://a b>",
+            "<a>",
+            "<m:>x",
+            "< https://a>",
+            "<a@b.-c>",
+            "<@b.c>",
+            "a < b > c",
+            "<",
+        ] {
+            let read = parse_inlines(text);
+            assert!(matches!(&read[..], [Text(_)]), "{text}: {read:?}");
+        }
+        // A scheme has two characters or more, and nothing need follow its colon.
+        assert_eq!(parse_inlines("<ab:>"), [link("ab:", vec![t("ab:")])]);
+        // It is read before the brackets around it, and a link holds no link.
+        assert_eq!(
+            parse_inlines("[a <to:1](to:2)>"),
+            [t("[a "), link("to:1](to:2)", vec![t("to:1](to:2)")])]
+        );
+        assert_eq!(
+            parse_inlines("[a <to:1> b](to:2)"),
+            [t("[a "), link("to:1", vec![t("to:1")]), t(" b](to:2)")]
+        );
+    }
+
+    #[test]
     fn brackets_without_a_target_are_text() {
         assert_eq!(
             parse_inlines("[a] and [b](has space) ![c]"),
@@ -734,6 +823,9 @@ mod tests {
             "x]{.a ".repeat(n),
             ":".repeat(n),
             " :abcdefgh".repeat(n),
+            "<".repeat(n),
+            "<ab:c".repeat(n),
+            "[a <ab:c> ".repeat(n),
             "[a [b](c:d) ".repeat(n),
         ] {
             parse_inlines(&src);
