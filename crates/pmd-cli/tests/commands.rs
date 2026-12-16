@@ -147,6 +147,73 @@ fn a_recorded_layout_is_recorded_again() {
 }
 
 #[test]
+fn a_layout_that_is_not_the_document_s_is_not_painted() {
+    let dir = scratch("stale");
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (recorded, filled, stale) = (at("recorded.pmd"), at("filled.pmd"), at("stale.pmd"));
+    let (pdf, svg) = (at("out.pdf"), at("pages"));
+    let form = format!("{}/../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
+    assert!(pmd(&["record", &form, &recorded]).status.success());
+    assert!(
+        pmd(&["fill", &recorded, &filled, "full-name=Cedarstone"])
+            .status
+            .success()
+    );
+
+    // The pages of a layout that is the document's are written.
+    for (command, output) in [("pdf", &pdf), ("svg", &svg)] {
+        let painted = pmd(&[command, &filled, output]);
+        assert!(painted.status.success(), "{}", said(&painted));
+        assert!(!said(&painted).contains("warning"), "{}", said(&painted));
+    }
+    fs::remove_file(&pdf).unwrap();
+    fs::remove_dir_all(&svg).unwrap();
+
+    // The answer is taken out of the form section by hand. The layout
+    // section still has it, so the pages would show a name that the
+    // document no longer holds.
+    let text = fs::read_to_string(&filled).unwrap();
+    assert!(text.contains("\nfull-name: Cedarstone\n"));
+    fs::write(&stale, text.replace("\nfull-name: Cedarstone\n", "\n")).unwrap();
+    for (command, output) in [("pdf", &pdf), ("svg", &svg)] {
+        let refused = pmd(&[command, &stale, output]);
+        assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
+        assert!(
+            said(&refused).contains("[stale-layout]"),
+            "{}",
+            said(&refused)
+        );
+        assert!(
+            said(&refused).contains("--as-recorded"),
+            "{}",
+            said(&refused)
+        );
+        assert!(!dir.join(output).exists(), "{output}");
+    }
+
+    // Asked for, the section is painted as it is, and the command says
+    // that nothing was checked.
+    for (command, output) in [("pdf", &pdf), ("svg", &svg)] {
+        let painted = pmd(&[command, "--as-recorded", &stale, output]);
+        assert!(painted.status.success(), "{}", said(&painted));
+        assert!(
+            said(&painted).contains("is not checked against the document (warning)"),
+            "{}",
+            said(&painted)
+        );
+    }
+    assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+    assert!(dir.join("pages/page-001.svg").exists());
+
+    // The option belongs to the two commands that paint.
+    assert_eq!(
+        pmd(&["check", "--as-recorded", &stale]).status.code(),
+        Some(2)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn compile_writes_a_markdown_file_as_a_pmd_file() {
     let dir = scratch("compile");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();

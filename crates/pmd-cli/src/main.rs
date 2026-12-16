@@ -5,6 +5,7 @@ use std::{env, fs};
 use pmd_compile::{Origin, Sources};
 
 const USAGE: &str = "usage: pmd <command> <file> [<output>] [<name>=<value>...]
+       pmd pdf|svg --as-recorded <file> <output>
        pmd compile <markdown> <output> [<style>]
 
 commands:
@@ -23,8 +24,10 @@ commands:
           embedded. <style> is a style sheet to use in place of the built-in
           one, and the fonts it names with `url(<path>)` are embedded
 
-pdf and svg paint from the layout section if the file has one. recalc and
-fill record the layout again if the file has a layout section.";
+pdf and svg paint from the layout section if the file has one, and write
+nothing unless it is the layout of the document. With --as-recorded they
+paint the section as it is, and do not check it. recalc and fill record
+the layout again if the file has a layout section.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -38,6 +41,13 @@ fn main() -> ExitCode {
     {
         return compile(markdown, output, style.first().copied());
     }
+    // The one option there is comes right after its command.
+    let (args, as_recorded) = match args.as_slice() {
+        [command @ ("pdf" | "svg"), "--as-recorded", rest @ ..] => {
+            ([&[*command], rest].concat(), true)
+        }
+        _ => (args, false),
+    };
     let (command, path, output, values) = match args.as_slice() {
         [command @ ("check" | "json" | "layout"), path] => (*command, *path, "", &[][..]),
         [
@@ -104,6 +114,22 @@ fn main() -> ExitCode {
     // A viewer paints what the layout section says. Everything else lays the
     // document out.
     let painted = matches!(command, "pdf" | "svg") && doc.layout.is_some();
+    // The pages are for someone else to read, so the section is painted only
+    // if it is the layout of the document, or if that is what was asked for.
+    if let (true, false, Some(section)) = (painted, as_recorded, &doc.layout) {
+        let confirmed = pmd_layout::layout(&doc).and_then(|layout| layout.confirm(section));
+        if let Err(e) = confirmed {
+            eprintln!("{path}:{e}");
+            eprintln!(
+                "{path}: nothing is written. `pmd record` records the layout again, and \
+                 `pmd {command} --as-recorded` paints the section as it is"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    if painted && as_recorded {
+        eprintln!("{path}: the layout section is not checked against the document (warning)");
+    }
     let write = |file: &str, text: Vec<u8>| {
         fs::write(file, text).map_err(|e| {
             eprintln!("{file}: {e}");

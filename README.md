@@ -42,7 +42,7 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 
 | `compile` | Writes a Markdown file as the PMD file `<output>`: `pmd compile notes.md notes.pmd`. A third argument is a style sheet to use in place of the built-in one. |
 
-`pdf` and `svg` paint from the layout section if the file has one. `recalc` and `fill` record the layout again if the file has a layout section, and write nothing if the file they would write is not valid.
+`pdf` and `svg` paint from the layout section if the file has one, and write nothing unless it is the layout of the document: a section that no longer fits, after a change made by hand, would show what the document does not say. `pmd pdf --as-recorded <file> <output>`, and the same for `svg`, paints the section as it is and does not check it. `recalc` and `fill` record the layout again if the file has a layout section, and write nothing if the file they would write is not valid.
 
 ## From Markdown
 
