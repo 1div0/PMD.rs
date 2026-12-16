@@ -394,51 +394,92 @@ fn code_text(raw: &str) -> String {
     }
 }
 
-/// Parses `(target)` at `at`, returning the target and the offset after `)`.
+/// The target of a link or of an image, in the parentheses that start at
+/// `at`: the target, and where the text goes on after them. The target is
+/// written as it is or between `<` and `>`, and spaces, tabs and one line
+/// end may stand before it and after it.
 fn destination(src: &str, at: usize) -> Option<(String, usize)> {
     let b = src.as_bytes();
     if b.get(at) != Some(&b'(') {
         return None;
     }
     let mut out = String::new();
-    let mut parens = 0usize;
-    let mut i = at + 1;
-    while i < b.len() && parens <= MAX_PARENS {
-        match b[i] {
-            b')' if parens == 0 => return (!out.is_empty()).then_some((out, i + 1)),
-            b')' => {
-                parens -= 1;
-                out.push(')');
-                i += 1;
+    let mut i = skip_blank(b, at + 1);
+    // An escape or a character by name or number, or else the character
+    // at `i`: it is added to `out`, and `i` moves past it.
+    let one = |out: &mut String, i: &mut usize| match b[*i] {
+        b'\\' if b.get(*i + 1).is_some_and(u8::is_ascii_punctuation) => {
+            out.push(char::from(b[*i + 1]));
+            *i += 2;
+        }
+        b'&' => match reference(&src[*i..]) {
+            Some((chars, len)) => {
+                out.push_str(&chars);
+                *i += len;
             }
-            b'(' => {
-                parens += 1;
-                out.push('(');
-                i += 1;
+            None => {
+                out.push('&');
+                *i += 1;
             }
-            b' ' | b'\t' | b'\n' => return None,
-            b'\\' if b.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
-                out.push(b[i + 1] as char);
-                i += 2;
-            }
-            b'&' => match reference(&src[i..]) {
-                Some((chars, len)) => {
-                    out.push_str(&chars);
-                    i += len;
-                }
-                None => {
-                    out.push('&');
-                    i += 1;
-                }
-            },
-            _ => {
-                let c = src[i..].chars().next()?;
-                out.push(c);
-                i += c.len_utf8();
+        },
+        _ => {
+            let c = src[*i..].chars().next().unwrap_or_default();
+            out.push(c);
+            *i += c.len_utf8().max(1);
+        }
+    };
+    if b.get(i) == Some(&b'<') {
+        i += 1;
+        loop {
+            match *b.get(i)? {
+                b'>' => break,
+                b'<' | b'\n' => return None,
+                _ => one(&mut out, &mut i),
             }
         }
+        i += 1;
+    } else {
+        let mut parens = 0usize;
+        while i < b.len() {
+            match b[i] {
+                b')' if parens == 0 => break,
+                b')' => {
+                    parens -= 1;
+                    out.push(')');
+                    i += 1;
+                }
+                b'(' if parens == MAX_PARENS => return None,
+                b'(' => {
+                    parens += 1;
+                    out.push('(');
+                    i += 1;
+                }
+                c if c == b' ' || c.is_ascii_control() => break,
+                _ => one(&mut out, &mut i),
+            }
+        }
+        if parens > 0 {
+            return None;
+        }
     }
-    None
+    let i = skip_blank(b, i);
+    (b.get(i) == Some(&b')')).then_some((out, i + 1))
+}
+
+/// Where the spaces, the tabs and the one line end that start at `at` end.
+fn skip_blank(b: &[u8], at: usize) -> usize {
+    let blank = |at: usize| {
+        at + b[at..]
+            .iter()
+            .take_while(|c| matches!(c, b' ' | b'\t'))
+            .count()
+    };
+    let end = blank(at);
+    if b.get(end) == Some(&b'\n') {
+        blank(end + 1)
+    } else {
+        end
+    }
 }
 
 /// Whether a run of asterisks or of underscores can open emphasis, and
@@ -917,7 +958,40 @@ mod tests {
             parse_inlines("[a] and [b](has space) ![c]"),
             [t("[a] and [b](has space) ![c]")]
         );
-        assert_eq!(parse_inlines("[a]()"), [t("[a]()")]);
+        assert_eq!(parse_inlines("[a] (b)"), [t("[a] (b)")]);
+    }
+
+    #[test]
+    fn a_target_is_written_as_it_is_or_in_angle_brackets() {
+        let a = |target: &str| [link(target, vec![t("a")])];
+        assert_eq!(parse_inlines("[a](<b c>)"), a("b c"));
+        assert_eq!(parse_inlines("[a](<b>)"), a("b"));
+        assert_eq!(parse_inlines("[a](<b)c>)"), a("b)c"));
+        assert_eq!(parse_inlines("[a](<b(c>)"), a("b(c"));
+        assert_eq!(parse_inlines(r"[a](<b\>c&amp;>)"), a("b>c&"));
+        assert_eq!(parse_inlines(r"[a](\<b>)"), a("<b>"));
+        // An empty one, and blanks around one.
+        assert_eq!(parse_inlines("[a]()"), a(""));
+        assert_eq!(parse_inlines("[a](<>)"), a(""));
+        assert_eq!(parse_inlines("[a]( b )"), a("b"));
+        assert_eq!(parse_inlines("[a](\n  b\n)"), a("b"));
+        assert_eq!(parse_inlines("[a](\t<b c>  )"), a("b c"));
+        // What is no target: a line end or a `<` between the angle brackets,
+        // text after them, two line ends, a parenthesis left open.
+        for text in [
+            "[a](<b\nc>)",
+            "[a](<b<c>)",
+            "[a](<b>c)",
+            "[a](<b)",
+            "[a](b\n\n)",
+            "[a](b(c)",
+            "[a](b c)",
+        ] {
+            assert!(
+                !matches!(parse_inlines(text).as_slice(), [Link { .. }]),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -995,6 +1069,11 @@ mod tests {
             ":".repeat(n),
             " :abcdefgh".repeat(n),
             "<".repeat(n),
+            "[a](<b".repeat(n),
+            "[a](<".repeat(n),
+            "[a]( ".repeat(n),
+            "[a](\n".repeat(n),
+            format!("{}{}", "[a]".repeat(n), "(<b".repeat(n)),
             "&".repeat(n),
             "&#".repeat(n),
             "&CounterClockwiseContourIntegra".repeat(n),

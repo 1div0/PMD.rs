@@ -585,6 +585,23 @@ fn any_tidy_tree_is_written_as_it_is_read() {
 }
 
 #[test]
+fn a_target_is_written_so_that_it_is_read_whole() {
+    let to = |target: &str| {
+        written(vec![Inline::Link {
+            target: target.to_string(),
+            content: vec![text("a")],
+        }])
+    };
+    assert_eq!(to("x:b(c)"), r"[a](x:b\(c\))");
+    assert_eq!(to("x:b?c&amp;d&e"), r"[a](x:b?c\&amp;d&e)");
+    assert_eq!(to("<x:b>"), r"[a](\<x:b>)");
+    // With a space in it, it is between angle brackets.
+    assert_eq!(to("x:b c"), "[a](<x:b c>)");
+    assert_eq!(to("x:(b <c>\\"), r"[a](<x:(b \<c\>\\>)");
+    assert_eq!(to(""), "[a]()");
+}
+
+#[test]
 fn emphasis_with_punctuation_at_its_end_is_written_unless_a_word_touches_it() {
     let quoted = || Inline::Emph(vec![text("\"a\"")]);
     assert_eq!(

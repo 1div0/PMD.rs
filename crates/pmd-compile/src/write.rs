@@ -661,14 +661,31 @@ fn code(out: &mut String, text: &str) {
     out.push_str(&ticks);
 }
 
-/// The target of a link or an image, between its parentheses.
+/// The target of a link or of an image, with a backslash before each
+/// character that would otherwise end it or be read with what follows. A
+/// target that holds a space or a tab is written between `<` and `>`.
 fn destination(out: &mut String, target: &str, place: Place) {
+    let angled = target.contains([' ', '\t']);
+    if angled {
+        out.push('<');
+    }
     for (at, ch) in target.char_indices() {
-        let character = ch == '&' && names_a_character(&target[at + 1..]);
-        if matches!(ch, '\\' | '(' | ')') || (ch == '|' && place.cell) || character {
+        let escape = match ch {
+            '\\' => true,
+            '(' | ')' => !angled,
+            '<' => angled || at == 0,
+            '>' => angled,
+            '|' => place.cell,
+            '&' => names_a_character(&target[at + 1..]),
+            _ => false,
+        };
+        if escape {
             out.push('\\');
         }
         out.push(ch);
+    }
+    if angled {
+        out.push('>');
     }
 }
 
