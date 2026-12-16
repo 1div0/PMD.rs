@@ -185,13 +185,15 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                 {
                     end += 1;
                 }
+                // The spaces that end a line stay, but for the last line:
+                // two or more of them before a line end are a hard break.
                 let para = lines[i..end]
                     .iter()
-                    .map(|l| l.text.trim_end())
+                    .map(|l| l.text)
                     .collect::<Vec<_>>()
                     .join("\n");
                 i = end;
-                BlockKind::Paragraph(parse_inlines(&para))
+                BlockKind::Paragraph(parse_inlines(para.trim_end()))
             }
         };
         out.push(Block { line: no, kind });

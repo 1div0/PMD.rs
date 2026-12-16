@@ -73,7 +73,13 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                 }
             },
             b'\n' => {
-                push_break(&mut nodes, &mut text, Inline::SoftBreak);
+                // Two or more spaces before the line end make it a hard break.
+                let br = if text.ends_with("  ") {
+                    Inline::HardBreak
+                } else {
+                    Inline::SoftBreak
+                };
+                push_break(&mut nodes, &mut text, br);
                 pos = skip_spaces(b, pos + 1);
             }
             b'`' => {
@@ -256,7 +262,7 @@ fn flush(nodes: &mut Vec<Node<'_>>, text: &mut String) {
 }
 
 fn push_break(nodes: &mut Vec<Node<'_>>, text: &mut String, br: Inline) {
-    text.truncate(text.trim_end_matches(' ').len());
+    text.truncate(text.trim_end_matches([' ', '\t']).len());
     flush(nodes, text);
     nodes.push(Node::Inline(br, 0));
 }
@@ -625,8 +631,18 @@ mod tests {
     #[test]
     fn breaks() {
         assert_eq!(
-            parse_inlines("a  \n  b\\\nc"),
-            [t("a"), SoftBreak, t("b"), HardBreak, t("c")]
+            parse_inlines("a \n  b\\\nc  \nd\t\ne"),
+            [
+                t("a"),
+                SoftBreak,
+                t("b"),
+                HardBreak,
+                t("c"),
+                HardBreak,
+                t("d"),
+                SoftBreak,
+                t("e")
+            ]
         );
     }
 
