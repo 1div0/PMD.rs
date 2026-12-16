@@ -82,3 +82,5 @@ How the parser reads each example of the CommonMark specification, beside a Comm
 MIT. See [`LICENSE`](LICENSE).
 
 One file of the tests is not part of that. [`crates/pmd-compile/tests/commonmark/examples.txt`](crates/pmd-compile/tests/commonmark/examples.txt) holds the Markdown of the examples of the [CommonMark specification](https://spec.commonmark.org/) by John MacFarlane, which is under the [Creative Commons Attribution-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-sa/4.0/), and so is that file.
+
+The parser holds a table of the characters that Unicode 16.0.0 puts in its general categories of punctuation and of symbols, in [`crates/pmd-parser/src/unicode.rs`](crates/pmd-parser/src/unicode.rs). It comes from the Unicode Character Database, © Unicode, Inc., under the [Unicode License v3](https://www.unicode.org/license.txt).

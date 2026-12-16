@@ -25,6 +25,7 @@ mod number;
 mod recorded;
 mod table;
 mod text;
+mod unicode;
 
 pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Document, Encoding, Field,
@@ -34,6 +35,7 @@ pub use check::{check, is_language_tag};
 pub use container::{parse, with_field, with_layout};
 pub use edit::recalculated;
 pub use error::Error;
+pub use inline::flanking;
 pub use json::to_json;
 pub use recorded::{LAYOUT_VERSION, Record, Recorded, RecordedPage, Rgb};
 pub use table::{Caption, Column, ColumnKind, Span, Spans, Table};

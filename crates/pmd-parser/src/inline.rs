@@ -1,5 +1,6 @@
 use crate::ast::{Attrs, Inline};
 use crate::attrs::parse_attrs_at;
+use crate::unicode::{is_punctuation, is_whitespace};
 
 /// Emphasis and links nested deeper than this stay literal text.
 const MAX_DEPTH: u8 = 32;
@@ -11,6 +12,8 @@ const MAX_PARENS: usize = 8;
 enum Node<'a> {
     Inline(Inline, u8),
     Delim {
+        /// The mark: an asterisk or an underscore.
+        ch: u8,
         count: usize,
         orig: usize,
         can_open: bool,
@@ -101,19 +104,15 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     }
                 }
             }
-            b'*' => {
-                let n = run(b, pos, b'*');
-                let can_close = src[..pos]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| !c.is_whitespace());
-                let can_open = src[pos + n..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| !c.is_whitespace());
+            ch @ (b'*' | b'_') => {
+                let n = run(b, pos, ch);
+                let before = src[..pos].chars().next_back();
+                let after = src[pos + n..].chars().next();
+                let (can_open, can_close) = flanking(char::from(ch), before, after);
                 if can_open || can_close {
                     flush(&mut nodes, &mut text);
                     nodes.push(Node::Delim {
+                        ch,
                         count: n,
                         orig: n,
                         can_open,
@@ -246,7 +245,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                 let special = |c: &u8| {
                     matches!(
                         c,
-                        b'\\' | b'\n' | b'`' | b'*' | b'[' | b']' | b'!' | b':' | b'<'
+                        b'\\' | b'\n' | b'`' | b'*' | b'_' | b'[' | b']' | b'!' | b':' | b'<'
                     )
                 };
                 let end = b[pos + 1..]
@@ -404,14 +403,43 @@ fn destination(src: &str, at: usize) -> Option<(String, usize)> {
     None
 }
 
-/// Pairs up `*` runs into emphasis and strong emphasis, following CommonMark's
-/// delimiter algorithm, and turns whatever stays unpaired into text.
+/// Whether a run of asterisks or of underscores can open emphasis, and
+/// whether it can close it: section 3.3 of `SPEC.md`. `mark` is `*` or `_`,
+/// `before` is the character before the run and `after` the one after it.
+/// The start and the end of the text are `None`, and count as whitespace.
+///
+/// ```
+/// // Between a letter and punctuation, an asterisk opens nothing.
+/// assert_eq!(pmd_parser::flanking('*', Some('a'), Some('"')), (false, true));
+/// // Inside a word, an underscore opens and closes nothing.
+/// assert_eq!(pmd_parser::flanking('_', Some('a'), Some('b')), (false, false));
+/// ```
+pub fn flanking(mark: char, before: Option<char>, after: Option<char>) -> (bool, bool) {
+    let space = |c: Option<char>| c.is_none_or(is_whitespace);
+    let punct = |c: Option<char>| c.is_some_and(is_punctuation);
+    let left = !space(after) && (!punct(after) || space(before) || punct(before));
+    let right = !space(before) && (!punct(before) || space(after) || punct(after));
+    if mark == '_' {
+        // An underscore inside a word opens and closes nothing.
+        (
+            left && (!right || punct(before)),
+            right && (!left || punct(after)),
+        )
+    } else {
+        (left, right)
+    }
+}
+
+/// Pairs up runs of `*` and of `_` into emphasis and strong emphasis,
+/// following CommonMark's delimiter algorithm, and turns whatever stays
+/// unpaired into text.
 fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
     let mut out: Vec<Node<'_>> = Vec::with_capacity(nodes.len());
     // For each kind of closer, the height of `out` below which no opener matches it.
-    let mut floor = [[0usize; 3]; 2];
+    let mut floor = [[[0usize; 3]; 2]; 2];
     for node in nodes {
         let Node::Delim {
+            ch,
             mut count,
             orig,
             can_open,
@@ -422,14 +450,15 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
             continue;
         };
         while can_close && count > 0 {
-            let bottom = floor[usize::from(can_open)][orig % 3];
-            let opener = (bottom..out.len()).rev().find_map(|k| match out[k] {
+            let kind = &mut floor[usize::from(ch == b'_')][usize::from(can_open)][orig % 3];
+            let opener = (*kind..out.len()).rev().find_map(|k| match out[k] {
                 Node::Delim {
+                    ch: mark,
                     count: have,
                     orig: o,
                     can_open: true,
                     can_close: both,
-                } => {
+                } if mark == ch => {
                     // CommonMark's "rule of three" for runs that can both open and close.
                     let skip =
                         (both || can_open) && (o + orig) % 3 == 0 && (o % 3 != 0 || orig % 3 != 0);
@@ -438,7 +467,7 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
                 _ => None,
             });
             let Some((k, have)) = opener else {
-                floor[usize::from(can_open)][orig % 3] = out.len();
+                *kind = out.len();
                 break;
             };
             let level = depth(&out[k + 1..]) + 1;
@@ -459,24 +488,30 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
             };
             out.push(Node::Inline(wrapped, level));
             count -= used;
-            for f in floor.iter_mut().flatten() {
+            for f in floor.iter_mut().flatten().flatten() {
                 *f = (*f).min(out.len());
             }
         }
         if count > 0 {
             if can_open {
                 out.push(Node::Delim {
+                    ch,
                     count,
                     orig,
                     can_open,
                     can_close,
                 });
             } else {
-                out.push(Node::Inline(Inline::Text("*".repeat(count)), 0));
+                out.push(Node::Inline(Inline::Text(marks(ch, count)), 0));
             }
         }
     }
     finish(out)
+}
+
+/// A run of `count` marks, as the text it is.
+fn marks(ch: u8, count: usize) -> String {
+    char::from(ch).to_string().repeat(count)
 }
 
 /// Turns unpaired markers into text and merges neighbouring text.
@@ -485,7 +520,7 @@ fn finish(nodes: Vec<Node<'_>>) -> Vec<Inline> {
     for node in nodes {
         let inline = match node {
             Node::Inline(inline, _) => inline,
-            Node::Delim { count, .. } => Inline::Text("*".repeat(count)),
+            Node::Delim { ch, count, .. } => Inline::Text(marks(ch, count)),
             Node::Open(opener) => Inline::Text(opener.literal()),
         };
         match (out.last_mut(), inline) {
@@ -539,6 +574,71 @@ mod tests {
         );
         assert_eq!(parse_inlines("***a***"), [Emph(vec![Strong(vec![t("a")])])]);
         assert_eq!(parse_inlines("*a**"), [Emph(vec![t("a")]), t("*")]);
+    }
+
+    #[test]
+    fn underscores_are_emphasis_but_inside_a_word() {
+        assert_eq!(
+            parse_inlines("_a_ __b__"),
+            [Emph(vec![t("a")]), t(" "), Strong(vec![t("b")])]
+        );
+        assert_eq!(parse_inlines("___a___"), [Emph(vec![Strong(vec![t("a")])])]);
+        assert_eq!(parse_inlines("snake_case_name"), [t("snake_case_name")]);
+        assert_eq!(parse_inlines("a_b_ and _c_d"), [t("a_b_ and _c_d")]);
+        assert_eq!(parse_inlines("é_è_é and 1_2_3"), [t("é_è_é and 1_2_3")]);
+        // After punctuation an underscore opens, and before it one closes.
+        assert_eq!(parse_inlines("a-_(b)_"), [t("a-"), Emph(vec![t("(b)")])]);
+        assert_eq!(parse_inlines("_(b)_-a"), [Emph(vec![t("(b)")]), t("-a")]);
+        assert_eq!(parse_inlines("__a_"), [t("_"), Emph(vec![t("a")])]);
+    }
+
+    #[test]
+    fn a_run_pairs_with_a_run_of_its_own_character() {
+        assert_eq!(parse_inlines("*a_"), [t("*a_")]);
+        assert_eq!(parse_inlines("_a*"), [t("_a*")]);
+        assert_eq!(parse_inlines("*a_ and _b*"), [Emph(vec![t("a_ and _b")])]);
+        assert_eq!(parse_inlines("_a*b_"), [Emph(vec![t("a*b")])]);
+        assert_eq!(
+            parse_inlines("*a _b_*"),
+            [Emph(vec![t("a "), Emph(vec![t("b")])])]
+        );
+        assert_eq!(
+            parse_inlines("**a _b_ c**"),
+            [Strong(vec![t("a "), Emph(vec![t("b")]), t(" c")])]
+        );
+    }
+
+    #[test]
+    fn punctuation_beside_a_run_decides_what_it_does() {
+        // Between a word and punctuation a run opens nothing, and between
+        // punctuation and a word it closes nothing.
+        assert_eq!(parse_inlines("a*\"b\"*"), [t("a*\"b\"*")]);
+        assert_eq!(parse_inlines("*(a)*b"), [t("*(a)*b")]);
+        assert_eq!(
+            parse_inlines("a *\"b\"* c"),
+            [t("a "), Emph(vec![t("\"b\"")]), t(" c")]
+        );
+        assert_eq!(
+            parse_inlines("(*\"b\"*)"),
+            [t("("), Emph(vec![t("\"b\"")]), t(")")]
+        );
+        // A symbol is punctuation: a currency sign, a quotation mark that
+        // is not of ASCII, a full stop of Chinese.
+        assert_eq!(parse_inlines("*£*bravo"), [t("*£*bravo")]);
+        assert_eq!(parse_inlines("a*«b»*"), [t("a*«b»*")]);
+        assert_eq!(parse_inlines("中*。*文"), [t("中*。*文")]);
+        // A letter is not, of whatever script.
+        assert_eq!(
+            parse_inlines("中*文*字"),
+            [t("中"), Emph(vec![t("文")]), t("字")]
+        );
+        // A no-break space is whitespace.
+        assert_eq!(parse_inlines("*\u{a0}a\u{a0}*"), [t("*\u{a0}a\u{a0}*")]);
+        // A code span and a link start and end with punctuation.
+        assert_eq!(
+            parse_inlines("a*`b`*"),
+            [t("a*"), Code("b".to_string()), t("*")]
+        );
     }
 
     #[test]
@@ -810,6 +910,13 @@ mod tests {
         for src in [
             "*a ".repeat(n),
             "a* ".repeat(n),
+            "_a ".repeat(n),
+            "a_ ".repeat(n),
+            "*_a ".repeat(n),
+            "*a_ ".repeat(n),
+            "*_".repeat(n),
+            "_".repeat(n),
+            "a_".repeat(n),
             "[".repeat(n),
             "[a](b".repeat(n),
             "`a ``b ".repeat(n),

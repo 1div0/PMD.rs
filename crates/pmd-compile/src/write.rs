@@ -4,7 +4,7 @@
 //! against what it was written from. [`body`] does so: it gives back text
 //! only if the parser reads that text as the blocks it was given.
 
-use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
+use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow, flanking};
 
 /// A block that no text of a body is read back as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,14 +159,64 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
         Inline::Emph(content) | Inline::Strong(content) => any(content, &emphasis),
         _ => false,
     };
+    // Asterisks open nothing between a word and punctuation, and close
+    // nothing between punctuation and a word. A link, a code span and the
+    // like start and end with punctuation.
+    fn stuck(inlines: &[Inline], before: Option<char>, after: Option<char>) -> bool {
+        // The character that an inline starts with as it is written, or
+        // the one that it ends with. Where it is a mark, any mark will do.
+        fn edge(inline: &Inline, last: bool) -> Option<char> {
+            match inline {
+                Inline::Text(text) if last => text.chars().next_back(),
+                Inline::Text(text) => text.chars().next(),
+                Inline::Emph(content) | Inline::Strong(content) => {
+                    let inline = if last {
+                        content.last()
+                    } else {
+                        content.first()
+                    };
+                    inline.and_then(|inline| edge(inline, last))
+                }
+                Inline::SoftBreak => Some('\n'),
+                Inline::HardBreak if last => Some('\n'),
+                _ => Some('*'),
+            }
+        }
+        inlines.iter().enumerate().any(|(at, inline)| {
+            let before = match at.checked_sub(1) {
+                Some(at) => edge(&inlines[at], true),
+                None => before,
+            };
+            let after = match inlines.get(at + 1) {
+                Some(next) => edge(next, false),
+                None => after,
+            };
+            match inline {
+                Inline::Emph(content) | Inline::Strong(content) => {
+                    !flanking('*', before, edge(inline, false)).0
+                        || !flanking('*', edge(inline, true), after).1
+                        || stuck(content, before, after)
+                }
+                Inline::Link { content, .. } | Inline::Directive { content, .. } => {
+                    stuck(content, Some('['), Some(']'))
+                }
+                _ => false,
+            }
+        })
+    }
     let one = std::slice::from_ref(block);
-    let (mut pipe, mut nest) = (false, false);
+    let (mut pipe, mut nest, mut beside) = (false, false, false);
     runs(one, &mut |inlines, cell| {
         pipe |= cell && any(inlines, &piped);
         nest |= any(inlines, &nested);
+        beside |= stuck(inlines, None, None);
     });
     if pipe {
         "a code span in a table cell holds `\\|`, which a cell reads as a pipe alone".to_string()
+    } else if beside {
+        "emphasis starts or ends with punctuation and touches a word there, where asterisks \
+         open and close nothing"
+            .to_string()
     } else if nest {
         "emphasis is nested in a way that asterisks cannot say".to_string()
     } else if let Some(invalid) = invalid {
@@ -464,10 +514,25 @@ fn run(out: &mut String, inlines: &[Inline], place: Place) {
 /// Text, with a backslash before each character that would otherwise
 /// start or end something. `link` says that a link follows the text.
 fn escaped(out: &mut String, text: &str, place: Place, link: bool) {
+    // Whether the run of underscores that the last character was in opens
+    // and closes nothing, as inside a word or between two spaces.
+    let mut in_word = None;
     for (at, ch) in text.char_indices() {
         let rest = &text[at + ch.len_utf8()..];
+        if ch != '_' {
+            in_word = None;
+        }
         let escape = match ch {
             '\\' | '`' | '*' => true,
+            // It is text where it can neither open emphasis nor close it. At
+            // either end of the text, what is beside it is not known here.
+            '_' => !*in_word.get_or_insert_with(|| {
+                let before = text[..at].chars().next_back();
+                let after = rest.trim_start_matches('_').chars().next();
+                before.is_some()
+                    && after.is_some()
+                    && flanking('_', before, after) == (false, false)
+            }),
             '[' => place.bracketed,
             // It ends what a bracket before it opened, and the target
             // of a link is what comes in parentheses after it.

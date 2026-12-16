@@ -63,6 +63,12 @@ fn text_is_escaped_where_it_would_be_markup() {
         written(vec![text("snake_case_name and a_b")]),
         "snake_case_name and a_b"
     );
+    // An underscore is escaped where it could open emphasis or close it,
+    // and at either end of the text, where what is beside it is not known.
+    assert_eq!(written(vec![text("a _b_ c")]), r"a \_b\_ c");
+    assert_eq!(written(vec![text("a_ and (_b)")]), r"a\_ and (\_b)");
+    assert_eq!(written(vec![text("_a")]), r"\_a");
+    assert_eq!(written(vec![text("a __ b_")]), r"a __ b\_");
 }
 
 #[test]
@@ -86,8 +92,9 @@ fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
         ("=", r"\="),
         ("====", r"\===="),
         ("= =", "= ="),
-        ("_ _ _", r"\_ _ _"),
-        ("__", "__"),
+        ("_ _ _", r"\_ _ \_"),
+        ("__", r"\_\_"),
+        ("a__b _ c", "a__b _ c"),
         ("+", r"\+"),
         ("| no | table |", r"\| no | table |"),
         (":: note", r"\:: note"),
@@ -536,7 +543,7 @@ fn beyond_words(blocks: &[Block]) -> bool {
 #[test]
 fn any_tidy_tree_is_written_as_it_is_read() {
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
-    let mut written = 0;
+    let (mut written, mut nested, mut beside) = (0, 0, 0);
     for round in 0..4000 {
         let blocks = tidy(dice.blocks(2));
         if beyond_words(&blocks) {
@@ -550,11 +557,42 @@ fn any_tidy_tree_is_written_as_it_is_read() {
             }
             // Three stretches of different emphasis that touch: the runs
             // of asterisks between them pair by the rule of three.
-            Err(refused) if refused.reason.starts_with("emphasis is nested") => {}
+            Err(refused) if refused.reason.starts_with("emphasis is nested") => nested += 1,
+            // Emphasis that starts or ends with punctuation and touches a
+            // word there. The made-up text is mostly punctuation, so this
+            // is far more common here than in a document.
+            Err(refused) if refused.reason.starts_with("emphasis starts or ends") => beside += 1,
             Err(refused) => panic!("round {round}: {}\n{blocks:#?}", refused.reason),
         }
     }
-    assert!(written > 3500, "{written}");
+    assert!(
+        written > 2700,
+        "{written} written, {nested} nested, {beside} beside a word"
+    );
+    assert!(
+        nested < 100 && beside < 1200,
+        "{nested} nested, {beside} beside a word"
+    );
+}
+
+#[test]
+fn emphasis_with_punctuation_at_its_end_is_written_unless_a_word_touches_it() {
+    let quoted = || Inline::Emph(vec![text("\"a\"")]);
+    assert_eq!(
+        written(vec![text("b "), quoted(), text(" c")]),
+        "b *\"a\"* c"
+    );
+    assert_eq!(written(vec![text("("), quoted(), text(")")]), "(*\"a\"*)");
+    let cause = |content: Vec<Inline>| body(&[paragraph(content)]).unwrap_err().reason;
+    let stuck = "emphasis starts or ends with punctuation and touches a word there";
+    assert!(cause(vec![text("b"), quoted()]).starts_with(stuck));
+    assert!(cause(vec![quoted(), text("c")]).starts_with(stuck));
+    // A code span starts and ends with a backtick.
+    let code = Inline::Emph(vec![Inline::Code("a".to_string())]);
+    assert!(cause(vec![text("b"), code]).starts_with(stuck));
+    // The stretch that ends with punctuation is inside another.
+    let inner = Inline::Strong(vec![text("a"), Inline::Emph(vec![text("b.")])]);
+    assert!(cause(vec![inner, text("c")]).starts_with(stuck));
 }
 
 #[test]
