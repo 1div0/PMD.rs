@@ -26,6 +26,11 @@ mod module;
 pub struct Viewer {
     source: String,
     layout: Option<Layout>,
+    /// Whether the file has a layout section that is not the layout of its
+    /// document. The pages are then what the section says.
+    stale: bool,
+    /// The layout of the document of such a file, if it can be laid out.
+    fresh: Option<Layout>,
 }
 
 /// Writes text as a JSON string.
@@ -87,10 +92,14 @@ impl Viewer {
     /// and language; how many pages it has and how large they are; the
     /// label of each page; how many fonts it embeds; the place of every
     /// id; and its headings with their places.
+    ///
+    /// A layout section is painted as it is, and checked: `stale` says
+    /// whether it is another layout than that of the document, and the
+    /// problems then say where the two part.
     pub fn open(&mut self, source: String) -> String {
         *self = Viewer {
             source,
-            layout: None,
+            ..Viewer::default()
         };
         let mut problems = Vec::new();
         let mut out = String::from("{");
@@ -115,6 +124,17 @@ impl Viewer {
         if let Some(doc) = doc.as_ref().filter(|_| problems.is_empty()) {
             match pages(doc) {
                 Ok(layout) => {
+                    if let Some(section) = &doc.layout {
+                        let fresh = pmd_layout::layout(doc);
+                        let confirmed = match &fresh {
+                            Ok(fresh) => fresh.confirm(section),
+                            Err(error) => Err(error.clone()),
+                        };
+                        if let Err(error) = confirmed {
+                            problems.push((error, false));
+                            (self.stale, self.fresh) = (true, fresh.ok());
+                        }
+                    }
                     describe(&mut out, &layout, doc);
                     let warnings = layout.warnings.iter().cloned();
                     problems.extend(warnings.map(|warning| (warning, true)));
@@ -123,6 +143,7 @@ impl Viewer {
                 Err(error) => problems.push((error, false)),
             }
         }
+        let _ = write!(out, "\"stale\":{},", self.stale);
         let _ = write!(out, "\"valid\":{},\"problems\":[", self.layout.is_some());
         for (index, (error, warning)) in problems.iter().enumerate() {
             if index > 0 {
@@ -220,9 +241,14 @@ impl Viewer {
         doc.asset(&asset)?.bytes().ok()
     }
 
-    /// The pages as a PDF file.
+    /// The pages as a PDF file. A layout section that is not the layout of
+    /// the document gives none: the file would show what the document does
+    /// not say.
     pub fn pdf(&self) -> Result<Vec<u8>, String> {
         let layout = self.layout.as_ref().ok_or("no document is open")?;
+        if self.stale {
+            return Err("the layout section is not the layout of this document".to_string());
+        }
         let doc = pmd_parser::parse(&self.source).map_err(|e| e.to_string())?;
         layout.pdf(&doc).map_err(|e| e.to_string())
     }
@@ -233,29 +259,56 @@ impl Viewer {
         Ok(pmd_parser::to_json(&doc))
     }
 
-    /// The file with the layout of its pages in its layout section.
+    /// The layout of the document: not what a stale layout section says.
+    fn own(&self) -> Option<&Layout> {
+        match self.stale {
+            true => self.fresh.as_ref(),
+            false => self.layout.as_ref(),
+        }
+    }
+
+    /// The file with the layout of its document in its layout section.
     pub fn recorded(&self) -> Result<String, String> {
-        let layout = self.layout.as_ref().ok_or("no document is open")?;
+        let layout = self.own().ok_or("there is no layout to record")?;
         let record = layout.record();
         pmd_parser::with_layout(&self.source, Some(&record)).map_err(|e| e.to_string())
     }
 
-    /// The layout section that the pages give.
+    /// The layout section that the layout of the document gives.
     pub fn record(&self) -> Option<String> {
-        Some(self.layout.as_ref()?.record())
+        Some(self.own()?.record())
     }
 
     /// The file with `value` as what its form section gives the field
     /// `name`, and nothing else changed. An empty value leaves the field
-    /// with no entry. The open file stays as it is.
+    /// with no entry. The open file stays as it is. A layout section is
+    /// recorded again.
     pub fn fill(&self, name: &str, value: &str) -> Result<String, String> {
-        pmd_parser::with_field(&self.source, name, Some(value)).map_err(|e| e.to_string())
+        let filled = pmd_parser::with_field(&self.source, name, Some(value));
+        again(filled.map_err(|e| e.to_string())?)
     }
 
     /// The file with every cell that a formula is about holding what the
-    /// formula gives. The open file stays as it is.
+    /// formula gives. The open file stays as it is. A layout section is
+    /// recorded again.
     pub fn recalculate(&self) -> Result<String, String> {
-        pmd_parser::recalculated(&self.source).map_err(|e| e.to_string())
+        again(pmd_parser::recalculated(&self.source).map_err(|e| e.to_string())?)
+    }
+}
+
+/// A text that was changed, with its layout recorded again if it has one
+/// recorded: section 10.3 of `LAYOUT.md`. A text that is not valid is given
+/// back as it is, for [`Viewer::open`] to say why.
+fn again(text: String) -> Result<String, String> {
+    let record = pmd_parser::parse(&text)
+        .ok()
+        .filter(|doc| doc.layout.is_some() && pmd_parser::check(doc).is_empty())
+        .map(|doc| pmd_layout::layout(&doc).map(|layout| layout.record()))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    match record {
+        Some(record) => pmd_parser::with_layout(&text, Some(&record)).map_err(|e| e.to_string()),
+        None => Ok(text),
     }
 }
 
@@ -433,8 +486,69 @@ mod tests {
         assert!(recorded.contains("\n%PMD:layout\n"));
         let info = viewer.open(recorded);
         assert!(info.contains("\"recorded\":true,"), "{info}");
-        assert!(info.contains("\"valid\":true,"), "{info}");
+        assert!(
+            info.contains("\"stale\":false,\"valid\":true,\"problems\":[]}"),
+            "{info}"
+        );
         assert_eq!(viewer.page(0).unwrap(), page);
+        assert!(viewer.pdf().is_ok());
+    }
+
+    #[test]
+    fn a_layout_that_is_not_the_document_s_is_told_apart() {
+        let mut viewer = Viewer::default();
+        viewer.open(sample("form"));
+        let (page, recorded) = (viewer.page(0).unwrap(), viewer.recorded().unwrap());
+
+        // An answer is changed by hand, and the layout section is left.
+        let changed =
+            recorded.replace("\nfull-name: Ada Lovelace\n", "\nfull-name: Grace Hopper\n");
+        assert_ne!(changed, recorded);
+        let info = viewer.open(changed);
+        assert!(info.contains("\"recorded\":true,"), "{info}");
+        assert!(
+            info.contains("\"stale\":true,\"valid\":true,\"problems\":[{\"line\":"),
+            "{info}"
+        );
+        assert!(info.contains("\"code\":\"stale-layout\""), "{info}");
+        // The pages are those of the section, and no PDF is made of them.
+        assert_eq!(viewer.page(0).unwrap(), page);
+        assert!(viewer.text(0).unwrap().contains(",\"Lovelace\"],["));
+        assert!(viewer.pdf().unwrap_err().contains("not the layout"));
+        assert!(viewer.json().unwrap().contains("Grace Hopper"));
+
+        // Recorded again, the pages are those of the document.
+        let info = viewer.open(viewer.recorded().unwrap());
+        assert!(info.contains("\"stale\":false,\"valid\":true,"), "{info}");
+        assert!(viewer.text(0).unwrap().contains(",\"Hopper\"],["));
+        assert!(viewer.pdf().is_ok());
+    }
+
+    #[test]
+    fn a_change_to_a_recorded_file_records_its_layout_again() {
+        let mut viewer = Viewer::default();
+        viewer.open(sample("form"));
+        viewer.open(viewer.recorded().unwrap());
+        let filled = viewer.fill("organisation", "Analytical Engines").unwrap();
+        let info = viewer.open(filled);
+        assert!(info.contains("\"recorded\":true,"), "{info}");
+        assert!(info.contains("\"stale\":false,\"valid\":true,"), "{info}");
+        assert!(viewer.text(0).unwrap().contains(",\"Analytical\"],["));
+        // An answer that the fonts of the file cannot show is refused, and
+        // not written into a file that then has no pages.
+        let refused = viewer
+            .fill("organisation", "\u{141}\u{f3}d\u{17a}")
+            .unwrap_err();
+        assert!(refused.contains("[missing-glyph]"), "{refused}");
+
+        viewer.open(sample("invoice"));
+        let recorded = viewer.recorded().unwrap();
+        let changed = recorded.replace("|   20 |      61.90 |", "|   21 |      61.90 |");
+        let info = viewer.open(changed);
+        assert!(info.contains("\"code\":\"wrong-value\""), "{info}");
+        let info = viewer.open(viewer.recalculate().unwrap());
+        assert!(info.contains("\"stale\":false,\"valid\":true,"), "{info}");
+        assert!(viewer.text(0).unwrap().contains(",\"8.203,16\"]"));
     }
 
     #[test]
