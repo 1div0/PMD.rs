@@ -235,6 +235,10 @@ fn block_lines(block: &Block, joins: bool, bullet: char, lines: &mut Vec<String>
                 ..Place::default()
             };
             run(&mut line, content, place);
+            // A hash at the end of the text would close the heading.
+            if !content.is_empty() && line.ends_with('#') {
+                line.insert(line.len() - 1, '\\');
+            }
             let attrs = attributes(attrs);
             if !attrs.is_empty() && !content.is_empty() {
                 line.push(' ');
@@ -502,7 +506,8 @@ fn guarded(line: &str) -> String {
     let rule = mark.is_some_and(|mark| marks.clone().all(|b| b == mark) && marks.count() >= 2);
     let numbered =
         (1..=9).contains(&digits) && (line[digits..].starts_with(". ") || &line[digits..] == ".");
-    let first = (1..=6).contains(&hashes) && line[hashes..].starts_with(' ')
+    let after = &line[hashes..];
+    let first = (1..=6).contains(&hashes) && (after.is_empty() || after.starts_with([' ', '\t']))
         || line.starts_with(['>', '|'])
         || line.starts_with("+ ")
         || line.starts_with("- ")

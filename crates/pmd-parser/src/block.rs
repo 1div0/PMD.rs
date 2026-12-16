@@ -137,6 +137,7 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
             }
             Start::Heading(level, rest) => {
                 let (content, attrs) = split_trailing_attrs(rest);
+                let content = without_closing(content);
                 i += 1;
                 BlockKind::Heading {
                     level,
@@ -297,12 +298,24 @@ fn is_closer(t: &str, ch: u8, n: usize) -> bool {
     t.len() == n && run(t, ch) == n
 }
 
+/// The level of a heading and what follows its hashes: a space or a tab
+/// and the rest of the line, or nothing.
 fn heading(t: &str) -> Option<(u8, &str)> {
     let n = run(t, b'#');
-    if !(1..=6).contains(&n) {
-        return None;
+    let rest = &t[n..];
+    let starts = rest.is_empty() || rest.starts_with([' ', '\t']);
+    ((1..=6).contains(&n) && starts).then(|| (n as u8, rest.trim_matches([' ', '\t'])))
+}
+
+/// The text of a heading without the hashes that close it: a run of them at
+/// its end, with a space or a tab before it or with nothing.
+fn without_closing(text: &str) -> &str {
+    let before = text.trim_end_matches('#');
+    if before.is_empty() || before.len() < text.len() && before.ends_with([' ', '\t']) {
+        before.trim_end_matches([' ', '\t'])
+    } else {
+        text
     }
-    t[n..].strip_prefix(' ').map(|rest| (n as u8, rest.trim()))
 }
 
 /// Parses the `name {attributes}` that follows a directive's colons.
@@ -638,6 +651,42 @@ mod tests {
         assert_eq!(content, &[t("Title")]);
         assert!(matches!(&blocks[1], BlockKind::Heading { level: 6, .. }));
         assert_eq!(blocks[2], para("#hashtag"));
+    }
+
+    #[test]
+    fn hashes_close_a_heading_and_a_heading_can_be_empty() {
+        let heading = |level: u8, text: &str, id: Option<&str>| BlockKind::Heading {
+            level,
+            attrs: Attrs {
+                id: id.map(str::to_string),
+                ..Attrs::default()
+            },
+            content: if text.is_empty() {
+                vec![]
+            } else {
+                vec![t(text)]
+            },
+        };
+        for (line, level, text, id) in [
+            ("# foo #", 1, "foo", None),
+            ("## foo ####   ", 2, "foo", None),
+            ("# foo#", 1, "foo#", None),
+            ("# C#", 1, "C#", None),
+            ("### foo ### b", 3, "foo ### b", None),
+            (r"# foo \#", 1, "foo #", None),
+            (r"## foo #\##", 2, "foo ###", None),
+            ("#\tfoo", 1, "foo", None),
+            ("#", 1, "", None),
+            ("## ", 2, "", None),
+            ("### ###", 3, "", None),
+            ("# foo ## {#a}", 1, "foo", Some("a")),
+            ("# foo {#a}", 1, "foo", Some("a")),
+        ] {
+            assert_eq!(kinds(line), [heading(level, text, id)], "{line:?}");
+        }
+        // After a run that closes the heading, braces are text.
+        assert_eq!(kinds("# foo {#a} #"), [heading(1, "foo {#a}", None)]);
+        assert_eq!(kinds("####### foo"), [para("####### foo")]);
     }
 
     #[test]

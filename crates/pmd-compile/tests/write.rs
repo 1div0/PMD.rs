@@ -70,6 +70,8 @@ fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
     for (line, expected) in [
         ("# no heading", r"\# no heading"),
         ("#hashtag", "#hashtag"),
+        ("##", r"\##"),
+        ("#\tno heading", "\\#\tno heading"),
         ("> no quote", r"\> no quote"),
         ("- no list", r"\- no list"),
         ("-5 degrees", "-5 degrees"),
@@ -213,6 +215,21 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
     });
     let expected = "| a\\|b |  | c | < |\n|:--|--:|:-:|---|\n| [x](https://x.test/a\\|b) | 1 | **2** | {k=v} | {#total .sum is=\"a + b\"}";
     assert_eq!(body(&[table]).unwrap(), expected);
+}
+
+#[test]
+fn a_hash_at_the_end_of_a_heading_is_escaped() {
+    let heading = |word: &str| {
+        block(BlockKind::Heading {
+            level: 2,
+            attrs: Attrs::default(),
+            content: vec![text(word)],
+        })
+    };
+    assert_eq!(body(&[heading("C#")]).unwrap(), r"## C\#");
+    assert_eq!(body(&[heading("a #")]).unwrap(), r"## a \#");
+    assert_eq!(body(&[heading("#")]).unwrap(), r"## \#");
+    assert_eq!(body(&[heading("# a")]).unwrap(), "## # a");
 }
 
 #[test]
