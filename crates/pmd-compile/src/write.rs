@@ -509,6 +509,10 @@ fn guarded(line: &str) -> String {
     let mut marks = line.bytes().filter(|b| !matches!(b, b' ' | b'\t'));
     let mark = marks.next().filter(|b| matches!(b, b'-' | b'*' | b'_'));
     let rule = mark.is_some_and(|mark| marks.clone().all(|b| b == mark) && marks.count() >= 2);
+    // Under a line of text, a line of hyphens or of equals signs would make
+    // a heading of it.
+    let under = |ch: u8| !line.is_empty() && line.bytes().all(|b| b == ch);
+    let rule = rule || under(b'-') || under(b'=');
     let numbered = (1..=9).contains(&digits)
         && matches!(
             &line.as_bytes()[digits..],

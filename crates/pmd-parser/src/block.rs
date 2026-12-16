@@ -178,12 +178,17 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                 kind
             }
             Start::Paragraph => {
+                // A line of `=` or of `-` under the text makes it a heading.
                 let mut end = i + 1;
-                while end < lines.len()
-                    && !is_blank(lines[end].text)
-                    && matches!(classify(lines, end, true, &none)?, Start::Paragraph)
-                {
-                    end += 1;
+                let mut level = None;
+                while end < lines.len() && !is_blank(lines[end].text) && level.is_none() {
+                    level = underline(lines[end].text);
+                    if level.is_none()
+                        && !matches!(classify(lines, end, true, &none)?, Start::Paragraph)
+                    {
+                        break;
+                    }
+                    end += usize::from(level.is_none());
                 }
                 // The spaces that end a line stay, but for the last line:
                 // two or more of them before a line end are a hard break.
@@ -192,8 +197,21 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                     .map(|l| l.text)
                     .collect::<Vec<_>>()
                     .join("\n");
-                i = end;
-                BlockKind::Paragraph(parse_inlines(para.trim_end()))
+                match level {
+                    Some(level) => {
+                        i = end + 1;
+                        let (content, attrs) = split_trailing_attrs(para.trim_end());
+                        BlockKind::Heading {
+                            level,
+                            attrs,
+                            content: parse_inlines(content),
+                        }
+                    }
+                    None => {
+                        i = end;
+                        BlockKind::Paragraph(parse_inlines(para.trim_end()))
+                    }
+                }
             }
         };
         out.push(Block { line: no, kind });
@@ -250,6 +268,18 @@ fn classify<'a>(
         return Ok(Start::Table);
     }
     Ok(Start::Paragraph)
+}
+
+/// The level of the heading that a line under a paragraph makes of it: 1 for
+/// a line of `=` and 2 for a line of `-`, of any length.
+fn underline(t: &str) -> Option<u8> {
+    let t = t.trim_end_matches([' ', '\t']);
+    let of = |ch: u8| !t.is_empty() && t.bytes().all(|b| b == ch);
+    if of(b'=') {
+        Some(1)
+    } else {
+        of(b'-').then_some(2)
+    }
 }
 
 /// A rule: three or more hyphens, asterisks or underscores, all the same,
@@ -663,6 +693,51 @@ mod tests {
     }
 
     #[test]
+    fn a_line_under_a_paragraph_makes_it_a_heading() {
+        let heading = |level: u8, content: Vec<Inline>, id: Option<&str>| BlockKind::Heading {
+            level,
+            attrs: Attrs {
+                id: id.map(str::to_string),
+                ..Attrs::default()
+            },
+            content,
+        };
+        assert_eq!(
+            kinds("Title {#top}\n=====\n\nPart\nin two lines\n-\ntext\n---\n\n---\n==="),
+            [
+                heading(1, vec![t("Title")], Some("top")),
+                heading(
+                    2,
+                    vec![t("Part"), Inline::SoftBreak, t("in two lines")],
+                    None
+                ),
+                heading(2, vec![t("text")], None),
+                BlockKind::Rule,
+                para("==="),
+            ]
+        );
+        // Not under a list item, a quote or a heading, and not after a blank line.
+        let item = BlockKind::List {
+            start: None,
+            items: vec![vec![block(1, para("a"))]],
+        };
+        assert_eq!(kinds("- a\n---"), [item, BlockKind::Rule]);
+        assert_eq!(
+            kinds("# a\n==="),
+            [heading(1, vec![t("a")], None), para("===")]
+        );
+        assert_eq!(kinds("a\n\n==="), [para("a"), para("===")]);
+        assert_eq!(
+            kinds("a\n= ="),
+            [BlockKind::Paragraph(vec![
+                t("a"),
+                Inline::SoftBreak,
+                t("= =")
+            ])]
+        );
+    }
+
+    #[test]
     fn hashes_close_a_heading_and_a_heading_can_be_empty() {
         let heading = |level: u8, text: &str, id: Option<&str>| BlockKind::Heading {
             level,
@@ -719,11 +794,11 @@ mod tests {
         let lines = vec![
             t("text"),
             Inline::SoftBreak,
-            t("-"),
+            t("+"),
             Inline::SoftBreak,
             t("1."),
         ];
-        assert_eq!(kinds("text\n-\n1."), [BlockKind::Paragraph(lines)]);
+        assert_eq!(kinds("text\n+\n1."), [BlockKind::Paragraph(lines)]);
         assert_eq!(
             kinds("-\n1."),
             [
