@@ -387,18 +387,24 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
             lines.extend(text.split('\n').map(guarded));
         }
         BlockKind::Code { info, text } => {
-            // A line of nothing but backticks, as many as the fence has,
+            // Backticks, or tildes where the info string holds a backtick,
+            // which it cannot after backticks.
+            let (mark, gap) = match info.contains('`') {
+                true => (b'~', " "),
+                false => (b'`', ""),
+            };
+            // A line of nothing but the mark, as many as the fence has,
             // would close it, with up to three spaces before them.
             let ticks = |line: &str| {
-                let line = line.trim_end();
+                let line = line.trim_end_matches([' ', '\t']);
                 let spaces = line.bytes().take_while(|&b| b == b' ').count();
                 let line = &line[spaces..];
-                let all = spaces < 4 && !line.is_empty() && line.bytes().all(|b| b == b'`');
+                let all = spaces < 4 && !line.is_empty() && line.bytes().all(|b| b == mark);
                 if all { line.len() } else { 0 }
             };
             let longest = text.split('\n').map(ticks).max().unwrap_or(0);
-            let fence = "`".repeat(3.max(longest + 1));
-            lines.push(format!("{fence}{}", info_string(info)));
+            let fence = char::from(mark).to_string().repeat(3.max(longest + 1));
+            lines.push(format!("{fence}{gap}{}", info_string(info)));
             // The reader takes one backslash away from a line that starts
             // with backslashes and then as a section marker does.
             let shown = |line: &str| match line.trim_start_matches('\\') {
@@ -694,11 +700,18 @@ fn escaped(out: &mut String, text: &str, place: Place, link: bool, ends: (Ends, 
 }
 
 /// The info string of a code block, with a backslash before each backslash
-/// and each ampersand that would otherwise be read with what follows it.
+/// and each ampersand that would otherwise be read with what follows it. A
+/// space or a tab at either end, which would be trimmed, and a line end are
+/// written by their numbers.
 fn info_string(info: &str) -> String {
     let mut out = String::with_capacity(info.len());
     for (at, ch) in info.char_indices() {
         let rest = &info[at + ch.len_utf8()..];
+        let end = at == 0 || rest.is_empty();
+        if matches!(ch, '\n' | '\r') || end && matches!(ch, ' ' | '\t') {
+            out.push_str(&format!("&#{};", u32::from(ch)));
+            continue;
+        }
         let escape = match ch {
             '\\' => rest.starts_with(|next: char| next.is_ascii_punctuation()),
             '&' => names_a_character(rest),

@@ -299,6 +299,9 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
         body("text\n\n```\n%PMD:end\n\\%PMD:end\n```"),
         "text\n\n```\n\\%PMD:end\n\\\\%PMD:end\n```"
     );
+    // An info string with a backtick keeps it, after tildes.
+    let markdown = "text\n\n~~~ a `b`\nc\n~~~";
+    assert_eq!(body(markdown), markdown);
     // A code span in a table cell holds a pipe.
     let markdown = "| a |\n|---|\n| `b\\|c` |";
     assert_eq!(body(markdown), markdown);

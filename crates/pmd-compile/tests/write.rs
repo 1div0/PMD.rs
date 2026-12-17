@@ -205,6 +205,22 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
     );
     assert_eq!(body(&[block(code("a\n\n"))]).unwrap(), "```md\na\n\n\n```");
     assert_eq!(body(&[block(code(""))]).unwrap(), "```md\n```");
+    // An info string with a backtick goes after tildes, and then a line of
+    // tildes would close the block.
+    let told = |info: &str, text: &str| {
+        let kind = BlockKind::Code {
+            info: info.to_string(),
+            text: text.to_string(),
+        };
+        body(&[block(kind)]).unwrap()
+    };
+    assert_eq!(
+        told("a `b` ~c", "d\n```\n~~~"),
+        "~~~~ a `b` ~c\nd\n```\n~~~\n~~~~"
+    );
+    assert_eq!(told("~`", ""), "~~~ ~`\n~~~");
+    // A space at an end of the info string would be trimmed.
+    assert_eq!(told(" a b\t", "c"), "```&#32;a b&#9;\nc\n```");
 }
 
 #[test]
