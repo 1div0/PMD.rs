@@ -240,6 +240,18 @@ struct Place {
     heading: bool,
 }
 
+/// What stands at the two ends of a run of inlines, which says which white
+/// space cannot be written there as it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    /// The ends of a line, where a space and a tab are trimmed.
+    Line,
+    /// The marks of emphasis, which open and close nothing beside white space.
+    Marks,
+    /// Brackets, which keep what is between them.
+    Brackets,
+}
+
 /// The mark that each block has if it is a list. A bulleted list has a
 /// hyphen, or an asterisk straight after a list with hyphens, which would
 /// otherwise go on in it. In the same way a numbered list has a full stop
@@ -289,7 +301,7 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
                 heading: true,
                 ..Place::default()
             };
-            run(&mut line, content, place);
+            run(&mut line, content, place, Ends::Line);
             // A hash at the end of the text would close the heading.
             if !content.is_empty() && line.ends_with('#') {
                 line.insert(line.len() - 1, '\\');
@@ -303,7 +315,7 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
         }
         BlockKind::Paragraph(content) => {
             let mut text = String::new();
-            run(&mut text, content, Place::default());
+            run(&mut text, content, Place::default(), Ends::Line);
             lines.extend(text.split('\n').map(guarded));
         }
         BlockKind::Code { info, text } => {
@@ -433,7 +445,7 @@ fn row_line(row: &TableRow, joins: bool) -> String {
                     cell: true,
                     ..Place::default()
                 };
-                run(&mut text, &cell.content, place);
+                run(&mut text, &cell.content, place, Ends::Line);
                 // In a table directive, the bare character joins cells.
                 if joins && matches!(text.as_str(), "<" | "^") {
                     text.insert(0, '\\');
@@ -452,25 +464,34 @@ fn row_line(row: &TableRow, joins: bool) -> String {
     line
 }
 
-fn run(out: &mut String, inlines: &[Inline], place: Place) {
+fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends) {
     let inside = Place {
         bracketed: true,
         ..place
+    };
+    let is_break = |inline: &Inline| matches!(inline, Inline::SoftBreak | Inline::HardBreak);
+    // What is before the inline at `index` and what is after it: the end
+    // of a line at a line break, an end of the run, or another inline.
+    let beside = |index: Option<usize>| match index.and_then(|index| inlines.get(index)) {
+        Some(inline) if is_break(inline) => Ends::Line,
+        Some(_) => Ends::Brackets,
+        None => ends,
     };
     for (index, inline) in inlines.iter().enumerate() {
         match inline {
             Inline::Text(text) => {
                 let link = matches!(inlines.get(index + 1), Some(Inline::Link { .. }));
-                escaped(out, text, place, link);
+                let ends = (beside(index.checked_sub(1)), beside(Some(index + 1)));
+                escaped(out, text, place, link, ends);
             }
             Inline::Emph(content) => {
                 out.push('*');
-                run(out, content, place);
+                run(out, content, place, Ends::Marks);
                 out.push('*');
             }
             Inline::Strong(content) => {
                 out.push_str("**");
-                run(out, content, place);
+                run(out, content, place, Ends::Marks);
                 out.push_str("**");
             }
             Inline::Code(text) if place.cell => code(out, &text.replace('|', "\\|")),
@@ -481,14 +502,14 @@ fn run(out: &mut String, inlines: &[Inline], place: Place) {
                 content,
             } => {
                 out.push('[');
-                run(out, content, inside);
+                run(out, content, inside, Ends::Brackets);
                 out.push_str("](");
                 destination(out, target, title, place);
                 out.push(')');
             }
             Inline::Image { target, title, alt } => {
                 out.push_str("![");
-                escaped(out, alt, inside, false);
+                escaped(out, alt, inside, false, (Ends::Brackets, Ends::Brackets));
                 out.push_str("](");
                 destination(out, target, title, place);
                 out.push(')');
@@ -502,7 +523,7 @@ fn run(out: &mut String, inlines: &[Inline], place: Place) {
                 out.push_str(name);
                 if !content.is_empty() {
                     out.push('[');
-                    run(out, content, inside);
+                    run(out, content, inside, Ends::Brackets);
                     out.push(']');
                 }
                 let attrs = attributes(attrs);
@@ -518,13 +539,29 @@ fn run(out: &mut String, inlines: &[Inline], place: Place) {
 }
 
 /// Text, with a backslash before each character that would otherwise
-/// start or end something. `link` says that a link follows the text.
-fn escaped(out: &mut String, text: &str, place: Place, link: bool) {
+/// start or end something. `link` says that a link follows the text, and
+/// `ends` what is before the text and after it. White space that would be
+/// lost there, or that would stop emphasis, is written by its number, and so
+/// is a line end anywhere, which as it is would end the line.
+fn escaped(out: &mut String, text: &str, place: Place, link: bool, ends: (Ends, Ends)) {
+    let lost = |ch: char, end: Ends| match end {
+        Ends::Line => matches!(ch, ' ' | '\t'),
+        Ends::Marks => ch.is_whitespace(),
+        Ends::Brackets => false,
+    };
     // Whether the run of underscores that the last character was in opens
     // and closes nothing, as inside a word or between two spaces.
     let mut in_word = None;
     for (at, ch) in text.char_indices() {
         let rest = &text[at + ch.len_utf8()..];
+        if matches!(ch, '\n' | '\r')
+            || at == 0 && lost(ch, ends.0)
+            || rest.is_empty() && lost(ch, ends.1)
+        {
+            out.push_str(&format!("&#{};", u32::from(ch)));
+            in_word = None;
+            continue;
+        }
         if ch != '_' {
             in_word = None;
         }

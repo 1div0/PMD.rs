@@ -78,6 +78,63 @@ fn text_is_escaped_where_it_would_be_markup() {
 }
 
 #[test]
+fn white_space_that_would_be_lost_is_written_by_its_number() {
+    // A space and a tab at the start and the end of a line.
+    assert_eq!(written(vec![text(" a ")]), "&#32;a&#32;");
+    assert_eq!(written(vec![text("\ta  b\t")]), "&#9;a  b&#9;");
+    assert_eq!(written(vec![text(" ")]), "&#32;");
+    assert_eq!(written(vec![text("   ")]), "&#32; &#32;");
+    assert_eq!(written(vec![text(" - no item")]), "&#32;- no item");
+    let lines = vec![
+        text("a "),
+        Inline::SoftBreak,
+        text(" b "),
+        Inline::HardBreak,
+        text(" c"),
+    ];
+    assert_eq!(written(lines), "a&#32;\n&#32;b&#32;\\\n&#32;c");
+    // Other white space is not trimmed there.
+    assert_eq!(written(vec![text("\u{a0}a\u{a0}")]), "\u{a0}a\u{a0}");
+    // A line end in text would end the line.
+    assert_eq!(written(vec![text("a\nb\r")]), "a&#10;b&#13;");
+    // Inside emphasis, any white space at an end would stop the marks from
+    // opening or closing.
+    let emph = Inline::Emph(vec![text(" a\u{a0}")]);
+    assert_eq!(written(vec![text("b "), emph]), "b *&#32;a&#160;*");
+    let strong = Inline::Strong(vec![text("\ta ")]);
+    assert_eq!(written(vec![strong]), "**&#9;a&#32;**");
+    // Between brackets it stays as it is.
+    let link = Inline::Link {
+        target: "x:b".to_string(),
+        title: String::new(),
+        content: vec![text(" a ")],
+    };
+    assert_eq!(written(vec![link]), "[ a ](x:b)");
+    // In a heading and in a cell as in a line.
+    let heading = block(BlockKind::Heading {
+        level: 2,
+        attrs: Attrs::default(),
+        content: vec![text(" a ")],
+    });
+    assert_eq!(body(&[heading]).unwrap(), "## &#32;a&#32;");
+    let row = TableRow {
+        line: 0,
+        attrs: Attrs::default(),
+        cells: vec![Cell {
+            content: vec![text(" a ")],
+            plain: false,
+            join: None,
+        }],
+    };
+    let table = BlockKind::Table {
+        align: vec![Align::None],
+        head: vec![row],
+        rows: Vec::new(),
+    };
+    assert_eq!(body(&[block(table)]).unwrap(), "| &#32;a&#32; |\n|---|");
+}
+
+#[test]
 fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
     for (line, expected) in [
         ("# no heading", r"\# no heading"),
