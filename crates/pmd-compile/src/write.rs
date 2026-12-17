@@ -469,19 +469,23 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
 }
 
 fn list(start: Option<u64>, items: &[Vec<Block>], mark: char, lines: &mut Vec<String>) {
-    // A paragraph, or a paragraph and the list under it.
-    let short = |item: &Vec<Block>| {
+    // A paragraph, or a paragraph and the list under it. A list whose
+    // first item holds nothing is not straight under a paragraph: its
+    // marker alone on a line would go on with the paragraph, and a hyphen
+    // would make the paragraph a heading.
+    let paragraph = |block: &Block| matches!(block.kind, BlockKind::Paragraph(_));
+    let under = |block: &Block| {
         matches!(
-            item.as_slice().iter().map(|b| &b.kind).collect::<Vec<_>>()[..],
-            [] | [BlockKind::Paragraph(_)]
-                | [
-                    BlockKind::Paragraph(_),
-                    BlockKind::List {
-                        start: None | Some(1),
-                        ..
-                    }
-                ]
+            &block.kind,
+            BlockKind::List { start: None | Some(1), items }
+                if items.first().is_some_and(|item| !item.is_empty())
         )
+    };
+    let short = |item: &Vec<Block>| match item.as_slice() {
+        [] => true,
+        [one] => paragraph(one),
+        [one, two] => paragraph(one) && under(two),
+        _ => false,
     };
     let tight = items.iter().all(short);
     for (index, item) in items.iter().enumerate() {

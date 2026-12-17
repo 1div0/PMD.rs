@@ -295,6 +295,15 @@ fn lists_are_indented_by_the_width_of_their_markers() {
     let inside = list(None, vec![item(vec![empty])]);
     let deep = list(None, vec![item(vec![inside])]);
     assert_eq!(body(&[deep]).unwrap(), "- * -");
+    // A list whose first item holds nothing comes after a blank line under
+    // a paragraph: its marker alone would go on with the paragraph, and a
+    // hyphen would make the paragraph a heading.
+    for (start, written) in [(None, "- a\n\n  -"), (Some(1), "- a\n\n  1.")] {
+        let empty = list(start, vec![item(vec![])]);
+        let over = list(None, vec![item(vec![paragraph(vec![text("a")]), empty])]);
+        assert_eq!(body(std::slice::from_ref(&over)).unwrap(), written);
+        assert_eq!(read(written), bare(&[over]));
+    }
 }
 
 #[test]
