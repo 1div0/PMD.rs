@@ -121,7 +121,7 @@ pub(crate) fn split_trailing_attrs(s: &str) -> (&str, Attrs) {
         if (open == 0 || bytes[open - 1] == b' ')
             && let Some(attrs) = parse_attrs(&s[open..])
         {
-            return (s[..open].trim_end(), attrs);
+            return (s[..open].trim_end_matches([' ', '\t']), attrs);
         }
     }
     (s, Attrs::default())

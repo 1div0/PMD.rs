@@ -370,6 +370,43 @@ fn every_named_character_is_read_the_same() {
     }
 }
 
+/// CommonMark trims a line, a heading, an info string and a paragraph of
+/// spaces and tabs (its sections 2.1, 4.2, 4.3, 4.5 and 4.8). Other white
+/// space is text, such as a no-break space or an em space. No example of the
+/// specification has one at such a place. A form feed is left out here: by
+/// the text of the specification it is text too, and the reader that this
+/// test compares with trims it.
+#[test]
+fn white_space_that_is_no_space_and_no_tab_is_read_the_same() {
+    for space in ["\u{a0}", "\u{2003}", "\u{3000}"] {
+        for markdown in [
+            "@\n",
+            "a@\n",
+            "@a\n",
+            "a @ \nb\n",
+            "# a@\n",
+            "# a@ #\n",
+            "a@\n===\n",
+            "- @\n",
+            "> a@\n> b\n",
+            "``` @a @\ncode\n```\n",
+            "```\ncode\n```@\n```\n",
+            "~~~\ncode\n~~~@\n~~~\n",
+            "a\n---@\n",
+            "***@\n",
+        ] {
+            let markdown = markdown.replace('@', space);
+            let file = file(&markdown);
+            let document = parse(&file).unwrap();
+            assert_eq!(
+                outline(&document.body),
+                commonmark(&markdown),
+                "{markdown:?}"
+            );
+        }
+    }
+}
+
 /// Numbers to pick from, one after another, the same on every run.
 struct Dice(u64);
 

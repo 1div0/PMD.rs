@@ -284,7 +284,7 @@ impl<'a> Reader<'a> {
                     unreachable!()
                 };
                 let text = joined(&lines);
-                let (content, attrs) = split_trailing_attrs(text.trim_end());
+                let (content, attrs) = split_trailing_attrs(text.trim_end_matches(BLANKS));
                 let kind = BlockKind::Heading {
                     level,
                     attrs,
@@ -304,7 +304,7 @@ impl<'a> Reader<'a> {
                         lines: Vec::new(),
                     };
                 }
-                Start::Container(n) if t[n..].trim().is_empty() => {
+                Start::Container(n) if is_blank(&t[n..]) => {
                     self.close_leaf()?;
                     let closed = self
                         .open
@@ -431,7 +431,7 @@ impl<'a> Reader<'a> {
         let text = joined(lines);
         // The spaces that end a line stay, but for the last line: two or
         // more of them before a line end are a hard break.
-        let kind = BlockKind::Paragraph(parse_inlines(text.trim_end()));
+        let kind = BlockKind::Paragraph(parse_inlines(text.trim_end_matches(BLANKS)));
         self.push(lines[0].no, kind);
     }
 
@@ -607,6 +607,9 @@ fn is_rule(t: &str) -> bool {
     }
 }
 
+/// What a line is trimmed of: a space and a tab, and no other white space.
+const BLANKS: [char; 2] = [' ', '\t'];
+
 fn is_blank(t: &str) -> bool {
     t.bytes().all(|b| b == b' ' || b == b'\t')
 }
@@ -633,7 +636,7 @@ fn code_line(t: &str) -> &str {
 fn fence_open(t: &str) -> Option<(u8, usize, &str)> {
     let ch = *t.as_bytes().first().filter(|b| matches!(b, b'`' | b'~'))?;
     let n = run(t, ch);
-    let info = t[n..].trim();
+    let info = t[n..].trim_matches(BLANKS);
     (n >= 3 && !(ch == b'`' && info.contains('`'))).then_some((ch, n, info))
 }
 
@@ -641,7 +644,7 @@ fn fence_open(t: &str) -> Option<(u8, usize, &str)> {
 /// of them, with no more than three spaces before them and nothing else.
 fn is_closer(rest: Rest<'_>, ch: u8, n: usize) -> bool {
     let (indent, Rest { text, .. }) = rest.indent();
-    let t = text.trim_end();
+    let t = text.trim_end_matches(BLANKS);
     indent < 4 && t.len() >= n && run(t, ch) == t.len()
 }
 
@@ -667,7 +670,7 @@ fn without_closing(text: &str) -> &str {
 
 /// Parses the `name {attributes}` that follows a directive's colons.
 fn directive_head(rest: &str) -> Option<(String, Attrs)> {
-    let rest = rest.trim();
+    let rest = rest.trim_matches(BLANKS);
     let (name, tail) = rest.split_at(rest.find([' ', '{']).unwrap_or(rest.len()));
     let b = name.as_bytes();
     let valid = b.first().is_some_and(u8::is_ascii_lowercase)
@@ -676,7 +679,7 @@ fn directive_head(rest: &str) -> Option<(String, Attrs)> {
     if !valid {
         return None;
     }
-    let tail = tail.trim();
+    let tail = tail.trim_matches(BLANKS);
     let attrs = if tail.is_empty() {
         Attrs::default()
     } else {
@@ -714,7 +717,7 @@ fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
 /// thing that is not attribute syntax, which is no later than the next pipe
 /// outside a quoted value. So the tries on one line add up to its length.
 fn split_row(t: &str) -> Option<(Vec<&str>, Attrs)> {
-    let t = t.trim_end();
+    let t = t.trim_end_matches(BLANKS);
     let b = t.as_bytes();
     if b.len() < 2 || b[0] != b'|' {
         return None;
@@ -726,10 +729,10 @@ fn split_row(t: &str) -> Option<(Vec<&str>, Attrs)> {
         match b[i] {
             b'\\' => i += 2,
             b'|' => {
-                cells.push(t[start..i].trim());
+                cells.push(t[start..i].trim_matches(BLANKS));
                 start = i + 1;
                 i += 1;
-                let rest = t[start..].trim_start();
+                let rest = t[start..].trim_start_matches(BLANKS);
                 if rest.starts_with('{')
                     && let Some(attrs) = parse_attrs(rest)
                 {
@@ -1413,6 +1416,47 @@ mod tests {
                 Inline::SoftBreak,
                 t("*")
             ])]
+        );
+    }
+
+    #[test]
+    fn a_line_is_trimmed_of_spaces_and_tabs_and_of_nothing_else() {
+        // A no-break space is text, as any character but a space and a tab.
+        assert_eq!(kinds("\u{a0}"), [para("\u{a0}")]);
+        assert_eq!(kinds("a\u{a0} \t"), [para("a\u{a0}")]);
+        assert_eq!(kinds("- \u{a0}"), kinds("- &nbsp;"));
+        let heading = |text: &str| BlockKind::Heading {
+            level: 1,
+            attrs: Attrs::default(),
+            content: vec![t(text)],
+        };
+        assert_eq!(kinds("# a\u{a0}"), [heading("a\u{a0}")]);
+        assert_eq!(kinds("a\u{a0}\n==="), [heading("a\u{a0}")]);
+        let id = Attrs {
+            id: Some("b".to_string()),
+            ..Attrs::default()
+        };
+        let named = BlockKind::Heading {
+            level: 1,
+            attrs: id,
+            content: vec![t("a\u{a0}")],
+        };
+        assert_eq!(kinds("# a\u{a0} {#b}"), [named]);
+        // In a cell too.
+        let BlockKind::Table { head, .. } = &kinds("| \u{a0}a\u{a0} |\n|---|")[0] else {
+            panic!()
+        };
+        assert_eq!(head[0].cells[0].content, [t("\u{a0}a\u{a0}")]);
+        // It is of the info string of a code block, and after the backticks
+        // that would close the block it makes the line a line of code.
+        let code = |info: &str, text: &str| BlockKind::Code {
+            info: info.to_string(),
+            text: text.to_string(),
+        };
+        assert_eq!(kinds("``` \u{a0}a \n```"), [code("\u{a0}a", "")]);
+        assert_eq!(
+            kinds("```\na\n```\u{a0}\n``` \t"),
+            [code("", "a\n```\u{a0}")]
         );
     }
 
