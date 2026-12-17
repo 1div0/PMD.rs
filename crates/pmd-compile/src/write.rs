@@ -349,24 +349,33 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
             attrs,
             content,
         } => {
-            let mut line = "#".repeat(usize::from(*level));
-            line.push(' ');
             let place = Place {
                 heading: true,
                 marks: marks_for(content),
                 ..Place::default()
             };
-            run(&mut line, content, place, Ends::Line);
-            // A hash at the end of the text would close the heading.
-            if !content.is_empty() && line.ends_with('#') {
-                line.insert(line.len() - 1, '\\');
-            }
+            let mut text = String::new();
+            run(&mut text, content, place, Ends::Line);
             let attrs = attributes(attrs);
-            if !attrs.is_empty() && !content.is_empty() {
-                line.push(' ');
+            let gap = match attrs.is_empty() || content.is_empty() {
+                true => "",
+                false => " ",
+            };
+            if text.contains('\n') && *level <= 2 {
+                // Over more than one line, a heading is its text and a line
+                // under it, which the first two levels have.
+                let text = format!("{text}{gap}{attrs}");
+                lines.extend(text.split('\n').map(guarded));
+                let under = if *level == 1 { "===" } else { "---" };
+                lines.push(under.to_string());
+            } else {
+                // A hash at the end of the text would close the heading.
+                if text.ends_with('#') {
+                    text.insert(text.len() - 1, '\\');
+                }
+                let hashes = "#".repeat(usize::from(*level));
+                lines.push(format!("{hashes} {text}{gap}{attrs}"));
             }
-            line.push_str(&attrs);
-            lines.push(line);
         }
         BlockKind::Paragraph(content) => {
             let mut text = String::new();

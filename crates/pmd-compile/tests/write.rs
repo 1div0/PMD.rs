@@ -335,6 +335,42 @@ fn a_hash_at_the_end_of_a_heading_is_escaped() {
 }
 
 #[test]
+fn a_heading_over_more_than_one_line_has_a_line_under_it() {
+    let heading = |level: u8, content: Vec<Inline>, attrs: Attrs| {
+        block(BlockKind::Heading {
+            level,
+            attrs,
+            content,
+        })
+    };
+    let two = || vec![text("a"), Inline::SoftBreak, text("# b #")];
+    assert_eq!(
+        body(&[heading(1, two(), Attrs::default())]).unwrap(),
+        "a\n\\# b #\n==="
+    );
+    let id = Attrs {
+        id: Some("set".to_string()),
+        ..Attrs::default()
+    };
+    let broken = vec![text("a"), Inline::HardBreak, text("b {c}")];
+    assert_eq!(
+        body(&[heading(2, broken, id)]).unwrap(),
+        "a\\\nb \\{c} {#set}\n---"
+    );
+    // On one line it has its hashes, as before.
+    let one = vec![text("a b")];
+    assert_eq!(body(&[heading(1, one, Attrs::default())]).unwrap(), "# a b");
+    // Only the first two levels have a line to put under the text.
+    assert!(body(&[heading(3, two(), Attrs::default())]).is_err());
+    // In a list item, the lines are as far in as the first.
+    let item = block(BlockKind::List {
+        start: None,
+        items: vec![vec![heading(2, two(), Attrs::default())]],
+    });
+    assert_eq!(body(&[item]).unwrap(), "- a\n  \\# b #\n  ---");
+}
+
+#[test]
 fn a_heading_keeps_a_brace_as_text() {
     let heading = |content: Vec<Inline>, attrs: Attrs| {
         block(BlockKind::Heading {
