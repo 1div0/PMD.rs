@@ -180,6 +180,14 @@ fn the_front_matter_is_the_meta_section() {
     assert_eq!(section(&file, "body"), "# Not the title");
     assert_eq!(notes(markdown), [] as [&str; 0]);
 
+    // An author under `author` and under `authors` is one author.
+    let markdown = "---\ntitle: T\nauthor: Ada\nauthors: [Ada, Charles]\nkeyword: a\nkeywords: [b, a]\n---\ntext";
+    assert_eq!(
+        section(&compiled(markdown).text, "meta"),
+        "title: T\nauthor: Ada\nauthor: Charles\nkeyword: a\nkeyword: b"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+
     // What PMD would refuse is left out, and said.
     let markdown = "---\ndate: 12 December 2026\ntitle: A\ntitle: B\nnested:\n  key: value\n9lives: no\n---\ntext";
     assert_eq!(section(&compiled(markdown).text, "meta"), "title: A");

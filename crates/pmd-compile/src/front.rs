@@ -10,7 +10,8 @@ const ONCE: [&str; 4] = ["title", "date", "lang", "subject"];
 ///
 /// The front matter is read as lines of `key: value`, where the value may
 /// be in quotes, a list in square brackets, or a list of `- item` lines
-/// under the key. A list gives one entry for each item. Anything else that
+/// under the key. A list gives one entry for each item, and an entry that
+/// is there already is not given again. Anything else that
 /// YAML allows is left out, with a note, and so is an entry that PMD would
 /// refuse, such as a date that is not written `YYYY-MM-DD`.
 pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(String, String)> {
@@ -22,6 +23,11 @@ pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(Strin
             key => key.to_string(),
         };
         let value = unquoted(value);
+        // An entry that is there already says nothing more, as an author
+        // under `author` and again under `authors`.
+        if entries.iter().any(|(k, v)| *k == key && v == value) {
+            return;
+        }
         let held = ONCE.contains(&key.as_str()) && entries.iter().any(|(k, _)| *k == key);
         let text = if held {
             format!("a file has one `{key}`: this one is left out")
