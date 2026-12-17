@@ -151,7 +151,7 @@ fn block_fields<'d>(blocks: &'d [Block], found: &mut Vec<Field<'d>>) {
                 let cells = head.iter().chain(rows).flat_map(|row| &row.cells);
                 cells.for_each(|cell| inline_fields(&cell.content, found));
             }
-            BlockKind::Code { .. } | BlockKind::Rule => {}
+            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
         }
     }
 }
@@ -308,6 +308,10 @@ pub enum BlockKind {
         rows: Vec<TableRow>,
     },
     Rule,
+    /// HTML as it is written, found where CommonMark finds an HTML block.
+    /// It is never run and never laid out as HTML, and a valid document has
+    /// none.
+    Html(String),
     /// A leaf directive (`:: name`) has no children.
     Directive {
         name: String,
@@ -399,6 +403,9 @@ pub enum Inline {
         attrs: Attrs,
         content: Vec<Inline>,
     },
+    /// HTML as it is written, found where CommonMark finds it in a line:
+    /// a tag, a comment and their kind. A valid document has none.
+    Html(String),
     SoftBreak,
     HardBreak,
 }

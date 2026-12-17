@@ -161,7 +161,11 @@ fn a_footnote_is_a_directive_that_its_reference_links_to() {
 #[test]
 fn html_is_text_but_for_comments_and_line_breaks() {
     let markdown = "a<br>b <!-- c --> <b>d</b>\n\n<!-- e -->\n\n<div>\nf\n</div>";
-    assert_eq!(body(markdown), "a\\\nb  <b>d</b>\n\n<div>\nf\n</div>");
+    // A tag has a backslash before it, so that it is text in the file too.
+    assert_eq!(
+        body(markdown),
+        "a\\\nb  \\<b>d\\</b>\n\n\\<div>\nf\n\\</div>"
+    );
     assert_eq!(
         notes(markdown),
         [

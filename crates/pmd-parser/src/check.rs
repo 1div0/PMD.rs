@@ -110,7 +110,7 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                     }
                 }
             }
-            BlockKind::Code { .. } | BlockKind::Rule => {}
+            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
         }
     }
 }
@@ -245,6 +245,7 @@ impl<'d> Checker<'d, '_> {
                         }
                     }
                 }
+                BlockKind::Html(_) => self.html(block.line),
                 BlockKind::Code { .. } | BlockKind::Rule => {}
             }
         }
@@ -278,9 +279,21 @@ impl<'d> Checker<'d, '_> {
                     self.inlines(content, line);
                 }
                 Inline::Image { target, .. } => self.target(target, true, line),
+                Inline::Html(_) => self.html(line),
                 Inline::Text(_) | Inline::Code(_) | Inline::SoftBreak | Inline::HardBreak => {}
             }
         }
+    }
+
+    /// Section 4: a document holds no HTML. The lines of one block are
+    /// reported once, however many tags they hold.
+    fn html(&mut self, line: usize) {
+        let of_line = self.errors.iter().rev().take_while(|e| e.line == line);
+        if of_line.into_iter().any(|e| e.code == "raw-html") {
+            return;
+        }
+        let message = "HTML is not part of a document: a backslash before `<` shows it as text";
+        self.errors.push(Error::new(line, "raw-html", message));
     }
 
     /// Section 3.4: `:field`, `:check` and `:choice`.
@@ -696,6 +709,24 @@ mod tests {
                 ("relative-link", 12)
             ]
         );
+    }
+
+    #[test]
+    fn html_is_reported_once_for_the_lines_of_a_block() {
+        let body = "a <b>c</b> [d](e.pmd) <i>\n\n<div>\nf\n</div>\n\n\\<b> `<b>` 1<2\n\n- g <!-- h -->\n\n| <br> |\n|--|\n| <br> <br> |";
+        assert_eq!(
+            codes(body, ""),
+            [
+                ("raw-html", 4),
+                ("relative-link", 4),
+                ("raw-html", 6),
+                ("raw-html", 12),
+                ("raw-html", 14),
+                ("raw-html", 16)
+            ]
+        );
+        let comments = "%PMD:comments\n::: comment {by=A}\n<b>\n:::\n";
+        assert_eq!(codes("a", comments), [("raw-html", 7)]);
     }
 
     #[test]

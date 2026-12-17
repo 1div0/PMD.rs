@@ -20,6 +20,7 @@ mod edit;
 mod entities;
 mod error;
 mod formula;
+mod html;
 mod inline;
 mod json;
 mod number;

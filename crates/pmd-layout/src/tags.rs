@@ -195,7 +195,7 @@ impl<'d> Tree<'d> {
                     let paragraph = self.add(parent, "P");
                     self.text(paragraph, line, content);
                 }
-                BlockKind::Code { .. } => {
+                BlockKind::Code { .. } | BlockKind::Html(_) => {
                     let paragraph = self.add(parent, "P");
                     let code = self.add(paragraph, "Code");
                     self.text(code, line, &[]);

@@ -640,7 +640,8 @@ impl<'a> Flow<'a> {
                     (&heading, attrs)
                 }
                 BlockKind::Paragraph(_) => ("p", NO_ATTRS),
-                BlockKind::Code { .. } => ("pre", NO_ATTRS),
+                // HTML is shown as the text it is, as code is.
+                BlockKind::Code { .. } | BlockKind::Html(_) => ("pre", NO_ATTRS),
                 BlockKind::Quote(_) => ("blockquote", NO_ATTRS),
                 BlockKind::List { start: None, .. } => ("ul", NO_ATTRS),
                 BlockKind::List { start: Some(_), .. } => ("ol", NO_ATTRS),
@@ -688,7 +689,9 @@ impl<'a> Flow<'a> {
                     BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
                         flow.text(line, &style, inner, Some(content), "")
                     }
-                    BlockKind::Code { text, .. } => flow.text(line, &style, inner, None, text),
+                    BlockKind::Code { text, .. } | BlockKind::Html(text) => {
+                        flow.text(line, &style, inner, None, text)
+                    }
                     BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                         flow.blocks(children, inner)
                     }
@@ -844,7 +847,7 @@ impl<'a> Flow<'a> {
     ) -> Result<(), Problem> {
         for inline in inlines {
             let (name, attrs, content): (&str, &Attrs, &[Inline]) = match inline {
-                Inline::Text(text) => {
+                Inline::Text(text) | Inline::Html(text) => {
                     text.chars().for_each(|ch| builder.push(span, ch));
                     continue;
                 }

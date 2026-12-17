@@ -80,6 +80,10 @@ fn commonmark(markdown: &str) -> String {
     // opened for it. A CommonMark reader gives the text of an item of a tight
     // list with no paragraph around it, and a tree of PMD has one.
     let mut open: Vec<(bool, bool)> = Vec::new();
+    // The lines of a block of HTML, which the reader gives one by one, and
+    // the spaces before its first line, which it gives as text.
+    let mut html = String::new();
+    let mut in_html = false;
     for event in Parser::new_ext(markdown, Options::empty()) {
         let inline = matches!(
             &event,
@@ -115,6 +119,7 @@ fn commonmark(markdown: &str) -> String {
             }
         }
         match event {
+            Event::Text(part) if in_html => html.push_str(&part),
             Event::Text(part) => text.push_str(&part),
             Event::SoftBreak => text.push('\n'),
             Event::Code(part) if image > 0 => text.push_str(&part),
@@ -129,7 +134,9 @@ fn commonmark(markdown: &str) -> String {
                 out.push_str("br ");
             }
             Event::Rule => out.push_str("hr "),
-            Event::Html(part) | Event::InlineHtml(part) => {
+            Event::InlineHtml(part) if image > 0 => text.push_str(&part),
+            Event::Html(part) => html.push_str(&part),
+            Event::InlineHtml(part) => {
                 flush(&mut out, &mut text);
                 write!(out, "html{} ", quoted(&part)).unwrap();
             }
@@ -144,7 +151,10 @@ fn commonmark(markdown: &str) -> String {
                         write!(out, "code({})[ ", quoted(&info)).unwrap();
                     }
                     Tag::CodeBlock(CodeBlockKind::Indented) => out.push_str("code(\"\")[ "),
-                    Tag::HtmlBlock => out.push_str("htmlblock[ "),
+                    Tag::HtmlBlock => {
+                        in_html = true;
+                        out.push_str("htmlblock[ ");
+                    }
                     Tag::List(Some(start)) => write!(out, "ol{start}[ ").unwrap(),
                     Tag::List(None) => out.push_str("ul[ "),
                     Tag::Item => out.push_str("item[ "),
@@ -174,8 +184,19 @@ fn commonmark(markdown: &str) -> String {
                 }
                 open.push((item, false));
             }
-            Event::End(_) => {
+            Event::End(end) => {
                 image = 0;
+                if matches!(end, TagEnd::HtmlBlock) {
+                    // HTML with no end goes on to the end of what holds
+                    // it. A CommonMark reader keeps the blank lines that
+                    // end it, and a tree of PMD does not have them.
+                    let lines: Vec<&str> = html.split_inclusive('\n').collect();
+                    let blank = |line: &&&str| line.trim_matches([' ', '\t', '\n']).is_empty();
+                    let kept = lines.len() - lines.iter().rev().take_while(blank).count();
+                    write!(out, "html{} ", quoted(&lines[..kept].concat())).unwrap();
+                    html.clear();
+                    in_html = false;
+                }
                 flush(&mut out, &mut text);
                 open.pop();
                 out.push_str("] ");
@@ -241,6 +262,9 @@ fn outline(blocks: &[Block]) -> String {
                 out.push_str("] ");
             }
             BlockKind::Rule => out.push_str("hr "),
+            BlockKind::Html(text) => {
+                write!(out, "htmlblock[ html{} ] ", quoted(&format!("{text}\n"))).unwrap();
+            }
             BlockKind::Directive { .. } => out.push_str("directive "),
         }
     }
@@ -259,6 +283,7 @@ fn inlines(content: &[Inline]) -> String {
                 match other {
                     Inline::Code(code) => write!(out, "c{} ", quoted(code)).unwrap(),
                     Inline::HardBreak => out.push_str("br "),
+                    Inline::Html(html) => write!(out, "html{} ", quoted(html)).unwrap(),
                     Inline::Emph(content) => write!(out, "em[ {}] ", inlines(content)).unwrap(),
                     Inline::Strong(content) => {
                         write!(out, "strong[ {}] ", inlines(content)).unwrap();
@@ -423,7 +448,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 49] = [
+const PIECES: [&str; 57] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -472,6 +497,14 @@ const PIECES: [&str; 49] = [
     "- an item\n\n      code in the item",
     ">     code in a quote\n>\n>     and more of it",
     "     \\%PMD:end",
+    "<div>\na *line* of HTML\n# and no heading",
+    "<!-- a comment\n\nover a blank line --> and more",
+    "text with <b>tags</b> in it <!-- and a\ncomment -->",
+    "<x-y>\na tag that ends no paragraph",
+    "> <pre>\n>\n> kept\n> </pre>",
+    "- <table>\n\n  <td>\n  a cell",
+    "::: note\n</div>\n:::",
+    "   <?no end",
     "",
 ];
 
@@ -578,6 +611,106 @@ fn indented_lines_are_read_as_commonmark_reads_them() {
     );
 }
 
+/// What a line of a body with HTML is made of. The first eight can go on
+/// to a later line where they are in a paragraph.
+const TAGS: [&str; 41] = [
+    "<!--",
+    "<?php",
+    "<!x",
+    "<![CDATA[",
+    "<a b=\"",
+    "<b c='d'",
+    "<img src=x alt=\"y",
+    "<div",
+    "text",
+    "more",
+    "",
+    "",
+    "",
+    "# heading",
+    "---",
+    "<div>",
+    "</div>",
+    "<div/>",
+    "<DIV class=\"a\">",
+    "<pre>",
+    "</pre>",
+    "-->",
+    "<!-- a -->",
+    "<!-->",
+    "?>",
+    "<!DOCTYPE html>",
+    "a>",
+    "]]>",
+    "<a>",
+    "</a>",
+    "<a href=\"b\">",
+    "<span>text</span>",
+    "<br/>",
+    "<hr />",
+    "<p>",
+    "*a*",
+    "`<a>`",
+    "\">",
+    "<ab:c>",
+    "<a b=c d>",
+    "</ins>",
+];
+
+/// A body of a few lines, each a few starts and a few of the tags. Three
+/// things that the CommonMark reader of this test reads in its own way are
+/// left out: a tab, a block of `pre` and its kind that ends with the
+/// closing tag of another of them, and HTML that goes on to a line with
+/// the mark of a quote or with spaces before it, so a body has either
+/// quotes and spaces or such HTML.
+fn of_tags(dice: &mut Dice) -> String {
+    let quotes = dice.roll(2) == 0;
+    let starts: &[&str] = match quotes {
+        true => &["", "", "", "> ", ">", "- ", "1. ", "  ", "   ", "    "],
+        false => &["", "", "", "- ", "1. "],
+    };
+    let tags = &TAGS[if quotes { 8 } else { 0 }..];
+    let mut body = String::new();
+    for _ in 0..1 + dice.roll(7) {
+        for _ in 0..dice.roll(3) {
+            body.push_str(starts[dice.roll(starts.len())]);
+        }
+        for tag in 0..dice.roll(4) {
+            // A space between two of them, and none that starts a line.
+            let at_start = body.is_empty() || body.ends_with('\n');
+            if tag > 0 && dice.roll(2) == 0 && !at_start {
+                body.push(' ');
+            }
+            body.push_str(tags[dice.roll(tags.len())]);
+        }
+        body.push('\n');
+    }
+    body
+}
+
+/// HTML is found where a CommonMark reader finds it, in a line and as a
+/// block: every made-up body with tags, comments and their kind is read as
+/// that reader reads it.
+#[test]
+fn html_is_found_where_commonmark_finds_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut blocks, mut inline) = (0, 0);
+    for _ in 0..60_000 {
+        let body = of_tags(&mut dice);
+        let whole = file(&body);
+        let document = parse(&whole).unwrap();
+        let ours = outline(&document.body);
+        blocks += usize::from(ours.contains("htmlblock["));
+        inline += usize::from(ours.replace("htmlblock[ html", "").contains("html\""));
+        assert_eq!(ours, commonmark(&body), "{body:?}");
+    }
+    // Enough of the bodies hold HTML for this to say something.
+    assert!(
+        blocks > 20_000 && inline > 15_000,
+        "{blocks} bodies with a block of HTML, {inline} with HTML in a line"
+    );
+}
+
 /// What the parser reads, the writer writes: the tree of every example that
 /// is read, and of every made-up body that is read, is written as text that
 /// is read as that tree. A tree that the writer refuses, as it does some
@@ -589,6 +722,7 @@ fn every_body_that_is_read_is_written_back() {
     bodies.extend((0..2000).map(|_| of_pieces(&mut dice)));
     bodies.extend((0..20000).map(|_| of_marks(&mut dice)));
     bodies.extend((0..10000).map(|_| of_starts(&mut dice)));
+    bodies.extend((0..10000).map(|_| of_tags(&mut dice)));
     let mut read = 0;
     for body in &bodies {
         let whole = file(body);
@@ -607,7 +741,7 @@ fn every_body_that_is_read_is_written_back() {
         );
     }
     // Enough of the bodies are read for this to say something.
-    assert!(read > 28000, "{read} bodies read");
+    assert!(read > 38000, "{read} bodies read");
 }
 
 /// The body of a sample: the lines between its marker and the next one.
@@ -637,10 +771,10 @@ fn blocks(lines: &[String]) -> Option<Vec<Block>> {
 
 /// A body can be shown while it arrives. Of the lines that have come, every
 /// block but the last is complete, and so is the last after a blank line,
-/// unless it is a list or a code block, which a blank line does not end if
-/// the code is indented. A complete block is
-/// in the whole body as it is in the part. A part that is not read, because a
-/// code block or a directive in it is open, shows nothing new.
+/// unless it is a list, a code block or HTML, which a blank line does not
+/// end if the code is indented or the HTML waits for its end. A complete
+/// block is in the whole body as it is in the part. A part that is not read,
+/// because a code block or a directive in it is open, shows nothing new.
 #[test]
 fn no_line_changes_a_block_that_is_complete() {
     let mut bodies: Vec<Vec<String>> = ["minimal", "article", "report", "invoice", "form"]
@@ -669,7 +803,7 @@ fn no_line_changes_a_block_that_is_complete() {
             let open = matches!(
                 part.last(),
                 Some(Block {
-                    kind: BlockKind::List { .. } | BlockKind::Code { .. },
+                    kind: BlockKind::List { .. } | BlockKind::Code { .. } | BlockKind::Html(_),
                     ..
                 })
             );

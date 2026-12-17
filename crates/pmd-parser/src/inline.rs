@@ -1,6 +1,7 @@
 use crate::ast::{Attrs, Inline};
 use crate::attrs::parse_attrs_at;
 use crate::entities::reference;
+use crate::html;
 use crate::unicode::{is_punctuation, is_whitespace};
 
 /// Emphasis and links nested deeper than this stay literal text.
@@ -63,6 +64,8 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     let mut text = String::new();
     // no_closer[n]: no run of exactly n backticks remains ahead.
     let mut no_closer: Vec<bool> = Vec::new();
+    // The ends of HTML that are not ahead, looked for once.
+    let mut missing = html::Missing::default();
     let mut pos = 0;
 
     while pos < b.len() {
@@ -268,10 +271,18 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     nodes.push(Node::Inline(link, 1));
                     pos += len;
                 }
-                None => {
-                    text.push('<');
-                    pos += 1;
-                }
+                None => match html::inline(src, pos, &mut missing) {
+                    Some(len) => {
+                        flush(&mut nodes, &mut text);
+                        let html = Inline::Html(src[pos..pos + len].to_string());
+                        nodes.push(Node::Inline(html, 0));
+                        pos += len;
+                    }
+                    None => {
+                        text.push('<');
+                        pos += 1;
+                    }
+                },
             },
             _ => {
                 let special = |c: &u8| {
@@ -655,7 +666,7 @@ fn plain_text(inlines: &[Inline]) -> String {
     fn collect(inlines: &[Inline], out: &mut String) {
         for inline in inlines {
             match inline {
-                Inline::Text(t) | Inline::Code(t) => out.push_str(t),
+                Inline::Text(t) | Inline::Code(t) | Inline::Html(t) => out.push_str(t),
                 Inline::Emph(c)
                 | Inline::Strong(c)
                 | Inline::Link { content: c, .. }
@@ -958,6 +969,57 @@ mod tests {
     }
 
     #[test]
+    fn html_is_found_before_what_is_around_it_is_read() {
+        let html = |s: &str| Html(s.to_string());
+        // The mark in the tag closes nothing, and neither does the one in
+        // the comment.
+        assert_eq!(
+            parse_inlines("*a <b title=\"*\">"),
+            [t("*a "), html("<b title=\"*\">")]
+        );
+        assert_eq!(
+            parse_inlines("a <!-- ` --> [b](c:d <e f=\")\">)"),
+            [
+                t("a "),
+                html("<!-- ` -->"),
+                t(" [b](c:d "),
+                html("<e f=\")\">"),
+                t(")")
+            ]
+        );
+        // A code span and an address that start first are read first.
+        assert_eq!(
+            parse_inlines("`<a>` <bc:d> <e>"),
+            [
+                Code("<a>".to_string()),
+                t(" "),
+                link("bc:d", vec![t("bc:d")]),
+                t(" "),
+                html("<e>")
+            ]
+        );
+        // It is in emphasis and in a link as text is, and goes over a line end.
+        assert_eq!(
+            parse_inlines("*</a >* [<b\nc>](d:e)"),
+            [
+                Emph(vec![html("</a >")]),
+                t(" "),
+                link("d:e", vec![html("<b\nc>")])
+            ]
+        );
+        // After a backslash it is text, and so is what is no HTML.
+        for text in [
+            "\\<a>", "<a", "< a>", "<a b=>", "<1>", "</a b>", "<!1>", "<a\n\nb>",
+        ] {
+            let read = parse_inlines(text);
+            assert!(
+                !read.iter().any(|i| matches!(i, Html(_))),
+                "{text}: {read:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_address_in_angle_brackets_is_a_link() {
         assert_eq!(
             parse_inlines("<https://example.org/a?b=*c*> and <me@example.org>."),
@@ -973,7 +1035,6 @@ mod tests {
         );
         for text in [
             "<https://a b>",
-            "<a>",
             "<m:>x",
             "< https://a>",
             "<a@b.-c>",
@@ -1190,6 +1251,31 @@ mod tests {
             "<ab:c".repeat(n),
             "[a <ab:c> ".repeat(n),
             "[a [b](c:d) ".repeat(n),
+            // HTML that does not end, or ends far away.
+            "<!--".repeat(n),
+            "<!-- a ".repeat(n),
+            "<!-- a -".repeat(n),
+            "<?".repeat(n),
+            "<? a ?".repeat(n),
+            "<!a ".repeat(n),
+            "<![CDATA[".repeat(n),
+            "<![CDATA[ ]] ".repeat(n),
+            "<a ".repeat(n),
+            "</a ".repeat(n),
+            "<a b=".repeat(n),
+            "<a b=\"".repeat(n),
+            "<a b='".repeat(n),
+            "<a b=\"<a c='".repeat(n),
+            "<a b=\"\n".repeat(n),
+            "<a\n".repeat(n),
+            "<a b c ".repeat(n),
+            format!("<a{}", " b".repeat(n)),
+            format!("<a{}", " b=\"c\"".repeat(n)),
+            format!("<a b=\"{}", "<a c='d' ".repeat(n)),
+            format!("<a b='{}", "<a c=\"d\" <!-- <? <!e ".repeat(n)),
+            "<a><b c=\"d\"></a>".repeat(n),
+            "*<a>*".repeat(n),
+            "[<a>".repeat(n),
         ] {
             parse_inlines(&src);
         }

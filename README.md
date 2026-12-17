@@ -52,7 +52,7 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 - **Images:** an image named by a path is embedded. An image at a URL is left as a link.
 - **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. A link to another file is left as its text.
 - **Fonts:** the built-in style embeds the faces the text needs of Noto Serif and Noto Sans Mono, cut down to Latin text. A style sheet given as the third argument takes its place, and the font files it names with `url(<path>)` are embedded.
-- **What PMD has no syntax for:** HTML is kept as the text it is, apart from comments and `<br>`. So are strikethrough, task lists and math.
+- **What PMD has no syntax for:** HTML is not valid in a PMD file. It is kept as the text it is, with a backslash before each `<`, apart from comments, which are left out, and `<br>`, which is a line break. Strikethrough, task lists and math are kept as text too.
 
 What the compiler leaves out or changes is printed as a note with its line. A file that would not be valid PMD, or whose fonts lack a character of its text, is not written, and the error names the line of the Markdown.
 

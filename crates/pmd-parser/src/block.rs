@@ -4,6 +4,7 @@ use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::entities::unescaped;
 use crate::error::Error;
+use crate::html;
 use crate::inline::parse_inlines;
 
 /// Quotes, list items and directives nested deeper than this are an error.
@@ -82,6 +83,8 @@ enum Start<'a> {
     Leaf(String, Attrs),
     Heading(u8, &'a str),
     Rule,
+    /// HTML, and how its block ends.
+    Html(html::Ends),
     Quote,
     /// A list item: the mark of its list, its number, and the width of its marker.
     Item(u8, Option<u64>, usize),
@@ -126,6 +129,13 @@ enum Leaf<'a> {
     /// A code block of indented lines: the line it starts on, and its lines
     /// without the four columns that indent them, the blank ones among them.
     Indented(usize, Vec<Cow<'a, str>>),
+    /// HTML: the line it starts on, how it ends, and its lines as they are
+    /// after the marks of what holds it.
+    Html {
+        line: usize,
+        ends: html::Ends,
+        lines: Vec<Cow<'a, str>>,
+    },
     /// The rows of a table, the delimiter row among them.
     Table(Vec<Line<'a>>),
 }
@@ -256,6 +266,24 @@ impl<'a> Reader<'a> {
             }
             self.close_leaf()?;
         }
+        if let Leaf::Html { ends, lines, .. } = &mut self.leaf {
+            // It ends with the line that holds its end, which can be many
+            // blank lines later, or before a blank line. In a directive it
+            // ends before the line that closes the directive, at the latest.
+            let (spaces, after) = rest.indent();
+            let colons = run(after.text, b':');
+            let closes = spaces < 4 && colons >= 3 && is_blank(&after.text[colons..]);
+            let held =
+                matches!(self.open.last(), Some(top) if matches!(top.kind, Holding::Directive(..)));
+            let to_blank = matches!(ends, html::Ends::Blank(_));
+            if !(closes && held || to_blank && is_blank(rest.text)) {
+                lines.push(written(rest));
+                if html::block_ends(*ends, rest.text) {
+                    self.close_leaf()?;
+                }
+                return Ok(());
+            }
+        }
         if is_blank(rest.text) {
             return self.close_leaf();
         }
@@ -370,6 +398,18 @@ impl<'a> Reader<'a> {
                     self.close_leaf()?;
                     self.push(no, BlockKind::Rule);
                 }
+                Start::Html(ends) => {
+                    self.close_leaf()?;
+                    self.leaf = Leaf::Html {
+                        line: no,
+                        ends,
+                        lines: vec![written(rest)],
+                    };
+                    // Its end can be on its first line.
+                    if html::block_ends(ends, t) {
+                        self.close_leaf()?;
+                    }
+                }
                 Start::Quote => {
                     self.close_leaf()?;
                     self.hold(Holding::Quote, no)?;
@@ -478,6 +518,16 @@ impl<'a> Reader<'a> {
                 };
                 self.push(line, kind);
             }
+            Leaf::Html {
+                line, mut lines, ..
+            } => {
+                // With no end, it ends with what holds it, and the blank
+                // lines after its last line are not of it.
+                while lines.last().is_some_and(|line| is_blank(line)) {
+                    lines.pop();
+                }
+                self.push(line, BlockKind::Html(lines.join("\n")));
+            }
             Leaf::Code { line, .. } => {
                 return Err(Error::new(
                     line,
@@ -546,6 +596,15 @@ fn joined(lines: &[Line<'_>]) -> String {
     texts.join("\n")
 }
 
+/// A line as it is written, after the marks of what holds it. Of a tab of
+/// which a part was taken, the columns left are spaces.
+fn written(rest: Rest<'_>) -> Cow<'_, str> {
+    match rest.pad {
+        0 => Cow::Borrowed(rest.text),
+        pad => Cow::Owned(format!("{}{}", " ".repeat(pad), rest.text)),
+    }
+}
+
 /// A line of a code block of indented lines: the line without four columns
 /// of what indents it, or without all of it if it is blank and has less.
 /// Of a tab that is wider than what the line loses, the columns left are
@@ -570,7 +629,13 @@ fn quoted(rest: Rest<'_>) -> Option<Rest<'_>> {
 /// block. Indented by four columns or more, a line starts none.
 fn goes_on(rest: Rest<'_>) -> Option<&str> {
     let (indent, Rest { text, .. }) = rest.indent();
-    let on = !text.is_empty() && (indent >= 4 || matches!(start_of(text, false), Start::Paragraph));
+    // HTML that a paragraph does not end for does not end this one either.
+    let start = start_of(text, false);
+    let starts_none = matches!(
+        start,
+        Start::Paragraph | Start::Html(html::Ends::Blank(true))
+    );
+    let on = !text.is_empty() && (indent >= 4 || starts_none);
     on.then_some(text)
 }
 
@@ -579,6 +644,11 @@ fn goes_on(rest: Rest<'_>) -> Option<&str> {
 /// so "1986. A year" stays text, and an item with nothing after its marker
 /// does not interrupt at all.
 fn start_of(t: &str, in_paragraph: bool) -> Start<'_> {
+    if let Some(ends) = html::block_start(t)
+        && !(in_paragraph && ends == html::Ends::Blank(true))
+    {
+        return Start::Html(ends);
+    }
     if let Some((ch, n, info)) = fence_open(t) {
         return Start::Fence(ch, n, info);
     }
@@ -1031,6 +1101,105 @@ mod tests {
         // After a run that closes the heading, braces are text.
         assert_eq!(kinds("# foo {#a} #"), [heading(1, "foo {#a}", None)]);
         assert_eq!(kinds("####### foo"), [para("####### foo")]);
+    }
+
+    #[test]
+    fn a_line_that_starts_as_html_starts_a_block_of_html() {
+        let html = |text: &str| BlockKind::Html(text.to_string());
+        // Up to a blank line, and the lines stay as they are written.
+        assert_eq!(kinds("<div>\n*a*\n\nb"), [html("<div>\n*a*"), para("b")]);
+        assert_eq!(kinds("</div x>\n# a"), [html("</div x>\n# a")]);
+        // Up to the line that holds the end, blank lines included.
+        assert_eq!(
+            kinds("<!-- a\n\nb --> c\nd"),
+            [html("<!-- a\n\nb --> c"), para("d")]
+        );
+        assert_eq!(
+            kinds("<pre>\n\n</style>x\n<?a?>\n<!A>\n<![CDATA[\n\n]]>\nb"),
+            [
+                html("<pre>\n\n</style>x"),
+                html("<?a?>"),
+                html("<!A>"),
+                html("<![CDATA[\n\n]]>"),
+                para("b")
+            ]
+        );
+        // With no end, to the end of what holds it; blank lines that
+        // end it are not part of it.
+        assert_eq!(kinds("<!-- a\n\nb\n\n"), [html("<!-- a\n\nb")]);
+        // It ends a paragraph, but for a tag that no rule names.
+        assert_eq!(kinds("a\n<div>\nb"), [para("a"), html("<div>\nb")]);
+        assert_eq!(
+            kinds("a\n<x-y>\nb"),
+            [BlockKind::Paragraph(vec![
+                t("a"),
+                Inline::SoftBreak,
+                Inline::Html("<x-y>".to_string()),
+                Inline::SoftBreak,
+                t("b")
+            ])]
+        );
+        assert_eq!(kinds("<x-y>\nb"), [html("<x-y>\nb")]);
+        assert_eq!(
+            kinds("<x-y> b"),
+            [BlockKind::Paragraph(vec![
+                Inline::Html("<x-y>".to_string()),
+                t(" b")
+            ])]
+        );
+        // Three spaces before it and no more; its lines keep theirs.
+        assert_eq!(kinds("   <div>\n      a"), [html("   <div>\n      a")]);
+        assert!(matches!(&kinds("    <div>")[0], BlockKind::Code { text, .. } if text == "<div>"));
+        // In a block that holds blocks it ends where that block ends.
+        assert_eq!(
+            kinds("> <div>\n>  a\nb\n\n- <!--\n\n  c\nd"),
+            [
+                BlockKind::Quote(vec![block(1, html("<div>\n a"))]),
+                para("b"),
+                BlockKind::List {
+                    start: None,
+                    items: vec![vec![block(5, html("<!--\n\nc"))]]
+                },
+                para("d")
+            ]
+        );
+        // In a directive it ends before the line that closes the directive,
+        // whatever would end it, and with no directive open such a line is
+        // a line of it.
+        assert_eq!(
+            kinds("::: note\n<div>\n:::\n<div>\n:::\n\n::: note\n<!--\n\n:::\n-->"),
+            [
+                BlockKind::Directive {
+                    name: "note".to_string(),
+                    attrs: Attrs::default(),
+                    children: vec![block(2, html("<div>"))]
+                },
+                html("<div>\n:::"),
+                BlockKind::Directive {
+                    name: "note".to_string(),
+                    attrs: Attrs::default(),
+                    children: vec![block(8, html("<!--"))]
+                },
+                para("-->")
+            ]
+        );
+        // A line of a paragraph that goes on is not HTML of the tag that
+        // no rule names, and is HTML of the others.
+        assert_eq!(
+            kinds("> a\n<x-y>\n\n> a\n<div>"),
+            [
+                BlockKind::Quote(vec![block(
+                    1,
+                    BlockKind::Paragraph(vec![
+                        t("a"),
+                        Inline::SoftBreak,
+                        Inline::Html("<x-y>".to_string())
+                    ])
+                )]),
+                BlockKind::Quote(vec![block(4, para("a"))]),
+                html("<div>")
+            ]
+        );
     }
 
     #[test]
@@ -1730,6 +1899,30 @@ mod tests {
         let started = std::time::Instant::now();
         let src = "| a |\n".repeat(200_000);
         assert_eq!(kinds(&src).len(), 1);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn many_lines_of_html_are_read_once() {
+        let started = std::time::Instant::now();
+        for (line, blocks) in [
+            ("<div>\n", 1),
+            ("<!--\n", 1),
+            ("<![CDATA[\n", 1),
+            ("<pre>\n\n", 1),
+            ("> <?\n", 1),
+            ("<div>\n\n", 100_000),
+            ("<a>\n\n", 100_000),
+            ("a\n<a>\n", 1),
+            ("<a b='\n", 1),
+            ("</a\n", 1),
+            ("- <div>\n", 1),
+        ] {
+            assert_eq!(kinds(&line.repeat(100_000)).len(), blocks, "{line}");
+        }
+        for piece in ["a ", "a=", "a='", "<a ", "<!", "</"] {
+            assert_eq!(kinds(&format!("<{}", piece.repeat(300_000))).len(), 1);
+        }
         assert!(started.elapsed().as_secs() < 5);
     }
 

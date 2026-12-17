@@ -353,13 +353,73 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
 }
 
 #[test]
-fn an_angle_bracket_that_would_start_an_address_is_escaped() {
+fn an_angle_bracket_that_would_start_an_address_or_html_is_escaped() {
     for (line, expected) in [
         ("<https://example.org/>", r"\<https://example.org/>"),
-        ("<me@example.org> and <b>", r"\<me@example.org> and <b>"),
-        ("a < b > c, 1<2", "a < b > c, 1<2"),
+        ("<me@example.org> and <b>", r"\<me@example.org> and \<b>"),
+        ("a < b > c, 1<2, <", "a < b > c, 1<2, <"),
+        // A tag, a comment and their kind are text only after a backslash.
+        ("if a<b and c>d", r"if a\<b and c>d"),
+        (
+            "</b> <!-- c --> <?d?> <!E> <![CDATA[f]]>",
+            r"\</b> \<!-- c --> \<?d?> \<!E> \<![CDATA[f]]>",
+        ),
+        ("<div>", r"\<div>"),
     ] {
-        assert_eq!(written(vec![text(line)]), expected);
+        let block = paragraph(vec![text(line)]);
+        assert_eq!(body(std::slice::from_ref(&block)).unwrap(), expected);
+        assert_eq!(read(expected), bare(&[block]), "{expected}");
+    }
+}
+
+#[test]
+fn html_is_written_as_it_is_and_tidied_into_text() {
+    let html = |text: &str| Inline::Html(text.to_string());
+    let blocks = vec![
+        paragraph(vec![
+            text("a "),
+            html("<b c=\"d\">"),
+            text("e"),
+            html("</b>"),
+        ]),
+        block(BlockKind::Html("<div>\n  f\n</div>".to_string())),
+        block(BlockKind::Html("<!-- g\n\nh -->".to_string())),
+    ];
+    // As it is written, it is read as the HTML it is.
+    let written = "a <b c=\"d\">e</b>\n\n<div>\n  f\n</div>\n\n<!-- g\n\nh -->";
+    assert_eq!(body(&blocks).unwrap(), written);
+    assert_eq!(read(written), bare(&blocks));
+    // Tidied, it is the text it is, which is written with backslashes.
+    let tidied = tidy(blocks);
+    assert_eq!(
+        body(&tidied).unwrap(),
+        "a \\<b c=\"d\">e\\</b>\n\n\\<div>\nf\n\\</div>\n\n\\<!-- g\nh -->"
+    );
+    let no_html = |block: &Block| !matches!(block.kind, BlockKind::Html(_));
+    assert!(tidied.iter().all(no_html));
+    // HTML that is not HTML where it stands is refused.
+    let wrong = paragraph(vec![html("<b")]);
+    assert!(body(&[wrong]).is_err());
+}
+
+#[test]
+fn html_is_written_where_it_is_read_as_the_html_it_is() {
+    for (source, written) in [
+        // A line inside a tag has no backslash, where a line of text has one.
+        ("a <!b\n1.\n2. c> d\n2\\. e", "a <!b\n1.\n2. c> d\n2\\. e"),
+        // A later line of a paragraph that starts with a tag is four
+        // spaces in: at the start of the line it would start a block.
+        ("1.   a\n    <p> b", "1. a\n       <p> b"),
+        // HTML that starts with a space is under the marker of its item.
+        ("-\n   <p>\n\n  b", "-\n   <p>\n\n  b"),
+        // A list before HTML that starts with a space is written wide.
+        ("-   a\n  <p>", "-   a\n\n  <p>"),
+        ("2. a\n\n   - b\n\n  <p>", "2.  a\n    - b\n\n  <p>"),
+        ("-\n  ---\n <p>", "-   ***\n\n <p>"),
+    ] {
+        let blocks = read(source);
+        assert_eq!(body(&blocks).unwrap(), written);
+        assert_eq!(read(written), blocks, "{source}");
     }
 }
 

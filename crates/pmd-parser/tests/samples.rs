@@ -53,6 +53,7 @@ fn report_sample_is_valid() {
             BlockKind::List { .. } => "list",
             BlockKind::Table { .. } => "table",
             BlockKind::Rule => "rule",
+            BlockKind::Html(_) => "html",
             BlockKind::Directive { name, .. } => name,
         })
         .collect();

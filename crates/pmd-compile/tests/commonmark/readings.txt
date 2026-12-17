@@ -1,6 +1,6 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
-# Written by the test `commonmark`. Of 652: read the same 498, read as something else 148,
-# refused for their syntax 6. Of those that are read, 51 are not valid, for the
+# Written by the test `commonmark`. Of 652: read the same 569, read as something else 77,
+# refused for their syntax 6. Of those that are read, 123 are not valid, for the
 # rule that follows the word.
 1 same
 2 same
@@ -22,7 +22,7 @@
 18 same
 19 same
 20 same
-21 other
+21 same raw-html
 22 same relative-link
 23 other
 24 same
@@ -32,7 +32,7 @@
 28 same
 29 same
 30 same
-31 other
+31 same raw-html
 32 same relative-link
 33 other
 34 same
@@ -149,60 +149,60 @@
 145 same
 146 same
 147 same
-148 other
-149 other
-150 other
-151 other
-152 other
-153 other
-154 other
-155 other
-156 other
-157 other
-158 other
-159 other
-160 other
-161 other
-162 other
-163 other
-164 other
-165 other
-166 other
-167 other
-168 other
-169 other
-170 other
-171 other
-172 other
-173 other
-174 other
-175 other
-176 other
-177 other
-178 other
-179 other
-180 other
-181 other
-182 other
-183 other
-184 other
-185 other
-186 other
-187 other
-188 other
-189 other
-190 other
-191 other
+148 same raw-html
+149 same raw-html
+150 same raw-html
+151 same raw-html
+152 same raw-html
+153 same raw-html
+154 same raw-html
+155 same raw-html
+156 same raw-html
+157 same raw-html
+158 same raw-html
+159 same raw-html
+160 same raw-html
+161 same raw-html
+162 same raw-html
+163 same raw-html
+164 same raw-html
+165 same raw-html
+166 same raw-html
+167 same raw-html
+168 same raw-html
+169 same raw-html
+170 same raw-html
+171 same raw-html
+172 same raw-html
+173 same raw-html
+174 same raw-html
+175 same raw-html
+176 same raw-html
+177 same raw-html
+178 same raw-html
+179 same raw-html
+180 same raw-html
+181 same raw-html
+182 same raw-html
+183 same raw-html
+184 same raw-html
+185 same raw-html
+186 same raw-html
+187 same raw-html
+188 same raw-html
+189 same raw-html
+190 same raw-html
+191 same raw-html
 192 other
 193 other
 194 other
-195 other
+195 other raw-html
 196 other
 197 same
 198 other
 199 same
 200 other
-201 other
+201 same raw-html
 202 other
 203 other
 204 other
@@ -309,8 +309,8 @@
 305 same
 306 same
 307 same
-308 other
-309 other
+308 same raw-html
+309 same raw-html
 310 same
 311 same
 312 same
@@ -345,7 +345,7 @@
 341 same
 342 same
 343 same
-344 other
+344 same raw-html
 345 same
 346 same
 347 same
@@ -476,9 +476,9 @@
 472 same
 473 same relative-link
 474 same relative-link
-475 other
-476 other
-477 other
+475 same raw-html
+476 same raw-html
+477 same raw-html
 478 same
 479 same
 480 same
@@ -492,10 +492,10 @@
 488 same
 489 same relative-link
 490 same
-491 other
+491 same raw-html
 492 same relative-link
 493 same
-494 other
+494 same raw-html
 495 same relative-link
 496 same relative-link
 497 same
@@ -525,7 +525,7 @@
 521 same relative-link
 522 same relative-link
 523 same
-524 other relative-link
+524 same raw-html
 525 same
 526 same
 527 other
@@ -537,7 +537,7 @@
 533 other
 534 other
 535 other
-536 other
+536 other raw-html
 537 other
 538 other
 539 other
@@ -614,25 +614,25 @@
 610 same
 611 same
 612 same
-613 other
-614 other
-615 other
-616 other
-617 other
+613 same raw-html
+614 same raw-html
+615 same raw-html
+616 same raw-html
+617 same raw-html
 618 same
 619 same
 620 same
 621 same
 622 same
-623 other
+623 same raw-html
 624 same
-625 other
-626 other
-627 other
-628 other
-629 other
-630 other
-631 other
+625 same raw-html
+626 same raw-html
+627 same raw-html
+628 same raw-html
+629 same raw-html
+630 same raw-html
+631 same raw-html
 632 same
 633 same
 634 same
@@ -643,8 +643,8 @@
 639 same
 640 same
 641 same
-642 other
-643 other
+642 same raw-html
+643 same raw-html
 644 same
 645 same
 646 same

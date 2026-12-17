@@ -532,7 +532,7 @@ impl Targets<'_, '_> {
                     attrs,
                     children: self.blocks(children)?,
                 },
-                kind @ (BlockKind::Code { .. } | BlockKind::Rule) => kind,
+                kind @ (BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_)) => kind,
             };
             out.push(Block { line, kind });
         }

@@ -26,7 +26,9 @@ fn push(out: &mut String, ch: char) {
 fn collect(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
-            Inline::Text(text) | Inline::Code(text) => text.chars().for_each(|ch| push(out, ch)),
+            Inline::Text(text) | Inline::Code(text) | Inline::Html(text) => {
+                text.chars().for_each(|ch| push(out, ch))
+            }
             Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
                 collect(content, out)
             }

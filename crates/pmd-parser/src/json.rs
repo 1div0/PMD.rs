@@ -168,6 +168,10 @@ fn block(s: &mut String, b: &Block) {
             list(s, rows, table_row);
         }
         BlockKind::Rule => s.push_str("\"rule\""),
+        BlockKind::Html(text) => {
+            s.push_str("\"html\",\"text\":");
+            string(s, text);
+        }
         BlockKind::Directive {
             name,
             attrs,
@@ -249,6 +253,10 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str(",\"content\":");
             inlines(s, content);
         }
+        Inline::Html(text) => {
+            s.push_str("\"html\",\"text\":");
+            string(s, text);
+        }
         Inline::SoftBreak => s.push_str("\"softbreak\""),
         Inline::HardBreak => s.push_str("\"hardbreak\""),
     }
@@ -265,6 +273,21 @@ mod tests {
         let json = to_json(&parse(src).unwrap());
         assert!(json.contains(r#""cells":[[{"type":"text","text":"a"}],{"join":"before"}]"#));
         assert!(json.contains(r#""cells":[{"join":"above"},[{"type":"text","text":"^"}]]"#));
+    }
+
+    #[test]
+    fn html_is_given_as_the_text_it_is() {
+        let src = "%PMD-0.1\n%PMD:meta\n%PMD:body\na <b>\n\n<div>\n\"c\"\n%PMD:end\n";
+        assert_eq!(
+            to_json(&parse(src).unwrap()),
+            concat!(
+                r#"{"pmd":"0.1","meta":[],"body":["#,
+                r#"{"line":4,"type":"paragraph","content":[{"type":"text","text":"a "},{"type":"html","text":"<b>"}]},"#,
+                r#"{"line":6,"type":"html","text":"<div>\n\"c\""}"#,
+                r#"],"assets":[],"#,
+                r#""hasStyle":false,"hasLayout":false,"hasSignature":false}"#
+            )
+        );
     }
 
     #[test]

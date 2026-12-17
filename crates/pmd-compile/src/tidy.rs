@@ -26,6 +26,8 @@ const LAST_NUMBER: u64 = 999_999_999;
 /// - **Code:** a code span is on one line, and two that touch are one.
 /// - **Links:** a link inside a link is the text that it holds, and the outer
 ///   one is the link.
+/// - **HTML:** HTML is the text it is: a tag in a line is text, and a block
+///   of HTML is a paragraph of its lines.
 /// - **Tables:** every row has as many cells as the table has columns.
 /// - **Nothing:** what holds nothing is left out: a paragraph, a list, a
 ///   code span, a stretch of emphasis, and a link or an image with no
@@ -54,6 +56,20 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                 let info = info.replace(['\n', '\r'], " ").trim().to_string();
                 let text = text.replace('\r', "");
                 BlockKind::Code { info, text }
+            }
+            BlockKind::Html(text) => {
+                let mut content = Vec::new();
+                for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                    if !content.is_empty() {
+                        content.push(Inline::SoftBreak);
+                    }
+                    content.push(Inline::Text(line.to_string()));
+                }
+                let content = inlines(content, false);
+                if content.is_empty() {
+                    continue;
+                }
+                BlockKind::Paragraph(content)
             }
             BlockKind::Quote(children) => BlockKind::Quote(tidy(children)),
             BlockKind::List { start, items } => {
@@ -285,7 +301,9 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
     let mut out = Vec::new();
     for inline in content {
         match inline {
-            Inline::Text(text) => push(&mut out, Inline::Text(on_one_line(&text))),
+            Inline::Text(text) | Inline::Html(text) => {
+                push(&mut out, Inline::Text(on_one_line(&text)));
+            }
             Inline::Code(text) => push(&mut out, Inline::Code(on_one_line(&text))),
             Inline::SoftBreak | Inline::HardBreak if one_line => {
                 push(&mut out, Inline::Text(" ".to_string()));
@@ -491,7 +509,7 @@ fn trim_starts(content: &mut [Inline], start: &mut bool) {
                 trim_starts(content, start);
                 *start = false;
             }
-            Inline::Code(_) | Inline::Image { .. } => *start = false,
+            Inline::Code(_) | Inline::Image { .. } | Inline::Html(_) => *start = false,
         }
     }
 }
@@ -513,7 +531,7 @@ fn trim_ends(content: &mut [Inline], end: &mut bool) {
                 trim_ends(content, end);
                 *end = false;
             }
-            Inline::Code(_) | Inline::Image { .. } => *end = false,
+            Inline::Code(_) | Inline::Image { .. } | Inline::Html(_) => *end = false,
         }
     }
 }

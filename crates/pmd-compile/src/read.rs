@@ -468,7 +468,7 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for inline in inlines {
         match inline {
-            Inline::Text(text) | Inline::Code(text) => out.push_str(text),
+            Inline::Text(text) | Inline::Code(text) | Inline::Html(text) => out.push_str(text),
             Inline::Emph(content)
             | Inline::Strong(content)
             | Inline::Link { content, .. }

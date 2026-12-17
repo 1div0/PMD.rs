@@ -97,7 +97,7 @@ impl Needs {
                         cells.for_each(|cell| self.inlines(&cell.content, bold, false));
                     }
                 }
-                BlockKind::Rule => {}
+                BlockKind::Rule | BlockKind::Html(_) => {}
             }
         }
     }
@@ -105,7 +105,7 @@ impl Needs {
     fn inlines(&mut self, inlines: &[Inline], bold: bool, italic: bool) {
         for inline in inlines {
             match inline {
-                Inline::Text(_) => {
+                Inline::Text(_) | Inline::Html(_) => {
                     self.italic |= italic && !bold;
                     self.bold |= bold && !italic;
                     self.bold_italic |= bold && italic;
