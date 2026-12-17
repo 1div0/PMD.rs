@@ -169,7 +169,9 @@ fn html_is_text_but_for_comments_and_line_breaks() {
     assert_eq!(
         notes(markdown),
         [
+            "1: a comment in HTML is left out",
             "1: HTML is kept as the text it is",
+            "3: a comment in HTML is left out",
             "5: HTML is kept as the text it is"
         ]
     );

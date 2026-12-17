@@ -186,7 +186,11 @@ impl<'a> Reader<'a> {
                 BlockKind::Code { info, text }
             }
             Tag::HtmlBlock => {
-                let html = without_comments(&self.raw());
+                let raw = self.raw();
+                let html = without_comments(&raw);
+                if html.len() < raw.len() {
+                    self.note(line, LEFT_OUT);
+                }
                 let mut content = Vec::new();
                 for text in html.lines().filter(|text| !text.trim().is_empty()) {
                     if !content.is_empty() {
@@ -314,7 +318,11 @@ impl<'a> Reader<'a> {
                 Event::HardBreak => out.push(Inline::HardBreak),
                 Event::Html(html) | Event::InlineHtml(html) => {
                     let tag: String = html.chars().filter(|ch| !ch.is_whitespace()).collect();
-                    let html = without_comments(&html);
+                    let kept = without_comments(&html);
+                    if kept.len() < html.len() {
+                        self.note(line, LEFT_OUT);
+                    }
+                    let html = kept;
                     if matches!(tag.to_ascii_lowercase().as_str(), "<br>" | "<br/>") {
                         out.push(Inline::HardBreak);
                     } else if !html.is_empty() {
@@ -446,6 +454,10 @@ pub(crate) fn is_name(name: &str) -> bool {
     let part = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':');
     !name.is_empty() && name.bytes().all(part)
 }
+
+/// The note on a comment: it is no text of the document, and PMD has no
+/// place for it.
+const LEFT_OUT: &str = "a comment in HTML is left out";
 
 /// HTML without its comments.
 fn without_comments(html: &str) -> String {
