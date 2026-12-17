@@ -188,6 +188,30 @@ fn the_front_matter_is_the_meta_section() {
     );
     assert_eq!(notes(markdown), [] as [&str; 0]);
 
+    // Text on the lines under its key is one line, as YAML reads it after
+    // `>`. Where YAML keeps a line end, a note says that it is a space.
+    let markdown = "---\ntitle: T\ndescription: >\n  A long\n  \"text\": here.\nsummary: |- # kept\n  One\n  two\nabstract: >\n  One\n\n  two\nlang: en\n---\ntext";
+    assert_eq!(
+        section(&compiled(markdown).text, "meta"),
+        "title: T\ndescription: A long \"text\": here.\nsummary: One two\nabstract: One two\nlang: en"
+    );
+    let expected = [
+        "6: the lines of `summary` are one line in its entry, with a space between them",
+        "9: the lines of `abstract` are one line in its entry, with a space between them",
+    ];
+    assert_eq!(notes(markdown), expected);
+    // A greater-than sign with text after it is a value as any other, and
+    // text that is not there is no entry.
+    let markdown = "---\ntitle: T\nnote: > 3\ndescription: >\nlang: en\n---\ntext";
+    assert_eq!(
+        section(&compiled(markdown).text, "meta"),
+        "title: T\nnote: > 3\nlang: en"
+    );
+    assert_eq!(
+        notes(markdown),
+        ["4: `description: ` is not a meta entry that PMD holds: it is left out"]
+    );
+
     // What PMD would refuse is left out, and said.
     let markdown = "---\ndate: 12 December 2026\ntitle: A\ntitle: B\nnested:\n  key: value\n9lives: no\n---\ntext";
     assert_eq!(section(&compiled(markdown).text, "meta"), "title: A");

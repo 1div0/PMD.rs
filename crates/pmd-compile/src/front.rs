@@ -9,41 +9,35 @@ const ONCE: [&str; 4] = ["title", "date", "lang", "subject"];
 /// `---` that opens it.
 ///
 /// The front matter is read as lines of `key: value`, where the value may
-/// be in quotes, a list in square brackets, or a list of `- item` lines
-/// under the key. A list gives one entry for each item, and an entry that
-/// is there already is not given again. Anything else that
-/// YAML allows is left out, with a note, and so is an entry that PMD would
-/// refuse, such as a date that is not written `YYYY-MM-DD`.
+/// be in quotes, a list in square brackets, a list of `- item` lines under
+/// the key, or text on the lines under the key after `>` or `|`. A list
+/// gives one entry for each item, and an entry that is there already is not
+/// given again. Text over several lines is one line in its entry, with a
+/// note where that takes a line end away. Anything else that YAML allows is
+/// left out, with a note, and so is an entry that PMD would refuse, such as
+/// a date that is not written `YYYY-MM-DD`.
 pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(String, String)> {
     let mut entries: Vec<(String, String)> = Vec::new();
-    let mut add = |key: &str, value: &str, line: usize, notes: &mut Vec<Note>| {
-        let key = match key.to_ascii_lowercase().replace('_', "-").as_str() {
-            "authors" => "author".to_string(),
-            "keywords" => "keyword".to_string(),
-            key => key.to_string(),
-        };
-        let value = unquoted(value);
-        // An entry that is there already says nothing more, as an author
-        // under `author` and again under `authors`.
-        if entries.iter().any(|(k, v)| *k == key && v == value) {
-            return;
-        }
-        let held = ONCE.contains(&key.as_str()) && entries.iter().any(|(k, _)| *k == key);
-        let text = if held {
-            format!("a file has one `{key}`: this one is left out")
-        } else if !holds(&key, value) {
-            format!("`{key}: {value}` is not a meta entry that PMD holds: it is left out")
-        } else {
-            entries.push((key, value.to_string()));
-            return;
-        };
-        notes.push(Note { line, text });
-    };
     // The key whose value is the list on the lines under it.
     let mut list: Option<&str> = None;
+    // The key whose value is the text on the lines under it.
+    let mut under: Option<Under<'_>> = None;
     for (index, raw) in text.lines().enumerate() {
         let line = line + 1 + index;
         let entry = raw.trim();
+        if let Some(text) = &mut under {
+            if entry.is_empty() {
+                text.gap = !text.lines.is_empty();
+                continue;
+            }
+            if raw.starts_with([' ', '\t']) {
+                text.lost |= text.gap || text.kept && !text.lines.is_empty();
+                text.gap = false;
+                text.lines.push(entry);
+                continue;
+            }
+            close(&mut entries, under.take(), notes);
+        }
         if entry.is_empty() || entry.starts_with('#') {
             continue;
         }
@@ -60,16 +54,25 @@ pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(Strin
                     .and_then(|rest| rest.strip_suffix(']'));
                 if value.is_empty() {
                     list = Some(key);
+                } else if let Some(kept) = text_mark(value) {
+                    under = Some(Under {
+                        key,
+                        line,
+                        kept,
+                        lines: Vec::new(),
+                        gap: false,
+                        lost: false,
+                    });
                 } else if let Some(items) = items {
                     let items = items.split(',').map(str::trim);
                     items
                         .filter(|item| !item.is_empty())
-                        .for_each(|item| add(key, item, line, notes));
+                        .for_each(|item| add(&mut entries, key, unquoted(item), line, notes));
                 } else {
-                    add(key, value, line, notes);
+                    add(&mut entries, key, unquoted(value), line, notes);
                 }
             }
-            (None, Some(item), Some(key)) => add(key, item, line, notes),
+            (None, Some(item), Some(key)) => add(&mut entries, key, unquoted(item), line, notes),
             _ => {
                 list = None;
                 let text = "this line of the front matter is not `key: value`: it is left out";
@@ -80,7 +83,91 @@ pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(Strin
             }
         }
     }
+    close(&mut entries, under, notes);
     entries
+}
+
+/// Text on the lines under its key.
+struct Under<'a> {
+    key: &'a str,
+    /// The line of the key.
+    line: usize,
+    /// Whether YAML keeps its line ends, as after `|`, or makes spaces of
+    /// them, as after `>`.
+    kept: bool,
+    lines: Vec<&'a str>,
+    /// Whether a blank line came after the last of the lines.
+    gap: bool,
+    /// Whether one line holds less than the text: a line end that YAML
+    /// keeps is a space in it.
+    lost: bool,
+}
+
+/// Adds an entry, or a note that says why it is left out.
+fn add(
+    entries: &mut Vec<(String, String)>,
+    key: &str,
+    value: &str,
+    line: usize,
+    notes: &mut Vec<Note>,
+) {
+    let key = match key.to_ascii_lowercase().replace('_', "-").as_str() {
+        "authors" => "author".to_string(),
+        "keywords" => "keyword".to_string(),
+        key => key.to_string(),
+    };
+    // An entry that is there already says nothing more, as an author
+    // under `author` and again under `authors`.
+    if entries.iter().any(|(k, v)| *k == key && v == value) {
+        return;
+    }
+    let held = ONCE.contains(&key.as_str()) && entries.iter().any(|(k, _)| *k == key);
+    let text = if held {
+        format!("a file has one `{key}`: this one is left out")
+    } else if !holds(&key, value) {
+        format!("`{key}: {value}` is not a meta entry that PMD holds: it is left out")
+    } else {
+        entries.push((key, value.to_string()));
+        return;
+    };
+    notes.push(Note { line, text });
+}
+
+/// Adds the entry of text that was on the lines under its key: the lines,
+/// with a space between two of them.
+fn close(entries: &mut Vec<(String, String)>, under: Option<Under<'_>>, notes: &mut Vec<Note>) {
+    let Some(text) = under else { return };
+    let before = entries.len();
+    add(entries, text.key, &text.lines.join(" "), text.line, notes);
+    if text.lost && entries.len() > before {
+        let key = text.key;
+        notes.push(Note {
+            line: text.line,
+            text: format!(
+                "the lines of `{key}` are one line in its entry, with a space between them"
+            ),
+        });
+    }
+}
+
+/// Whether a value says that the text is on the lines under the key: `>`,
+/// after which YAML makes one line of them, or `|`, after which it keeps
+/// them, with a sign or a digit after either and then nothing but a comment.
+/// It gives whether the lines are kept.
+fn text_mark(value: &str) -> Option<bool> {
+    let kept = match value.chars().next()? {
+        '>' => false,
+        '|' => true,
+        _ => return None,
+    };
+    let after = &value[1..];
+    let marks = after.split([' ', '\t']).next().unwrap_or(after);
+    let count = |is: fn(char) -> bool| marks.chars().filter(|&ch| is(ch)).count();
+    let signs = count(|ch| matches!(ch, '+' | '-'));
+    let digits = count(|ch| matches!(ch, '1'..='9'));
+    let rest = after[marks.len()..].trim_start();
+    let whole = signs + digits == marks.chars().count() && signs <= 1 && digits <= 1;
+    (whole && (rest.is_empty() || rest.starts_with('#'))).then_some(kept)
 }
 
 /// A value without the quotes around it.
