@@ -218,7 +218,7 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
          open and close nothing"
             .to_string()
     } else if nest {
-        "emphasis is nested in a way that asterisks cannot say".to_string()
+        "emphasis is nested in a way that neither asterisks nor underscores can say".to_string()
     } else if let Some(invalid) = invalid {
         format!(
             "its text would not be valid PMD: {} [{}]",
@@ -238,6 +238,60 @@ struct Place {
     cell: bool,
     /// In a heading, where a brace can start its attribute block.
     heading: bool,
+    /// The marks that emphasis is written with.
+    marks: Marks,
+}
+
+/// The marks that emphasis is written with.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Marks {
+    /// Asterisks.
+    #[default]
+    Asterisks,
+    /// Asterisks and underscores in turn: emphasis that is inside emphasis,
+    /// or that touches the emphasis before it, has the mark that the other
+    /// does not have. It says whether the first has underscores.
+    InTurn(bool),
+}
+
+/// The marks for the inlines of a paragraph, of a heading or of a cell.
+/// Asterisks, unless emphasis is inside emphasis or touches other emphasis
+/// and the text with asterisks is not read back as the inlines: then the two
+/// marks in turn, if that is read back.
+fn marks_for(inlines: &[Inline]) -> Marks {
+    /// Whether emphasis is inside emphasis, or two stretches touch.
+    fn meet(inlines: &[Inline], within: bool) -> bool {
+        let emphasis = |inline: &Inline| matches!(inline, Inline::Emph(_) | Inline::Strong(_));
+        inlines
+            .windows(2)
+            .any(|two| emphasis(&two[0]) && emphasis(&two[1]))
+            || inlines.iter().any(|inline| match inline {
+                Inline::Emph(content) | Inline::Strong(content) => within || meet(content, true),
+                Inline::Link { content, .. } | Inline::Directive { content, .. } => {
+                    meet(content, within)
+                }
+                _ => false,
+            })
+    }
+    if !meet(inlines, false) {
+        return Marks::Asterisks;
+    }
+    let paragraph = Block {
+        line: 0,
+        kind: BlockKind::Paragraph(inlines.to_vec()),
+    };
+    let read_back = |marks: &Marks| {
+        let place = Place {
+            marks: *marks,
+            ..Place::default()
+        };
+        let mut text = String::new();
+        run(&mut text, inlines, place, Ends::Line);
+        let lines: Vec<String> = text.split('\n').map(guarded).collect();
+        reads_as(&lines.join("\n"), std::slice::from_ref(&paragraph))
+    };
+    let marks = [Marks::Asterisks, Marks::InTurn(false), Marks::InTurn(true)];
+    marks.into_iter().find(read_back).unwrap_or_default()
 }
 
 /// What stands at the two ends of a run of inlines, which says which white
@@ -299,6 +353,7 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
             line.push(' ');
             let place = Place {
                 heading: true,
+                marks: marks_for(content),
                 ..Place::default()
             };
             run(&mut line, content, place, Ends::Line);
@@ -315,7 +370,11 @@ fn block_lines(block: &Block, joins: bool, mark: char, lines: &mut Vec<String>) 
         }
         BlockKind::Paragraph(content) => {
             let mut text = String::new();
-            run(&mut text, content, Place::default(), Ends::Line);
+            let place = Place {
+                marks: marks_for(content),
+                ..Place::default()
+            };
+            run(&mut text, content, place, Ends::Line);
             lines.extend(text.split('\n').map(guarded));
         }
         BlockKind::Code { info, text } => {
@@ -443,6 +502,7 @@ fn row_line(row: &TableRow, joins: bool) -> String {
             None => {
                 let place = Place {
                     cell: true,
+                    marks: marks_for(&cell.content),
                     ..Place::default()
                 };
                 run(&mut text, &cell.content, place, Ends::Line);
@@ -477,22 +537,39 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends) {
         Some(_) => Ends::Brackets,
         None => ends,
     };
+    // Whether the inline before this one is emphasis, and has underscores.
+    let mut before: Option<bool> = None;
     for (index, inline) in inlines.iter().enumerate() {
+        let touched = before.take();
         match inline {
             Inline::Text(text) => {
                 let link = matches!(inlines.get(index + 1), Some(Inline::Link { .. }));
                 let ends = (beside(index.checked_sub(1)), beside(Some(index + 1)));
                 escaped(out, text, place, link, ends);
             }
-            Inline::Emph(content) => {
-                out.push('*');
-                run(out, content, place, Ends::Marks);
-                out.push('*');
-            }
-            Inline::Strong(content) => {
-                out.push_str("**");
-                run(out, content, place, Ends::Marks);
-                out.push_str("**");
+            Inline::Emph(content) | Inline::Strong(content) => {
+                let underscores = match (place.marks, touched) {
+                    (Marks::Asterisks, _) => false,
+                    (Marks::InTurn(_), Some(underscores)) => !underscores,
+                    (Marks::InTurn(first), None) => first,
+                };
+                let mark = match (underscores, inline) {
+                    (false, Inline::Emph(_)) => "*",
+                    (false, _) => "**",
+                    (true, Inline::Emph(_)) => "_",
+                    (true, _) => "__",
+                };
+                let within = Place {
+                    marks: match place.marks {
+                        Marks::Asterisks => Marks::Asterisks,
+                        Marks::InTurn(_) => Marks::InTurn(!underscores),
+                    },
+                    ..place
+                };
+                out.push_str(mark);
+                run(out, content, within, Ends::Marks);
+                out.push_str(mark);
+                before = Some(underscores);
             }
             Inline::Code(text) if place.cell => code(out, &text.replace('|', "\\|")),
             Inline::Code(text) => code(out, text),

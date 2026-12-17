@@ -17,9 +17,10 @@ const LAST_NUMBER: u64 = 999_999_999;
 /// - **Emphasis:** emphasis inside emphasis of its own kind is that
 ///   emphasis, two stretches of one kind that touch are one stretch, and a
 ///   space or a line break at either end of a stretch is outside it.
-///   Where asterisks cannot say that one kind is inside the other, each
-///   stretch is written on its own: emphasis that holds `**a**b**c**`
-///   is `a` in both kinds, `b` in emphasis and `c` in both.
+///   Where neither asterisks nor underscores can say that one kind is
+///   inside the other, as they cannot between two words, each part is a
+///   stretch of its own: emphasis that holds `a` and strong `b` is `a`
+///   in emphasis, next to `b` in both kinds.
 /// - **Lines:** no space stands at the start or the end of a line, and a
 ///   heading or a cell is on one line: a line break in it is a space.
 /// - **Code:** a code span is on one line, and two that touch are one.

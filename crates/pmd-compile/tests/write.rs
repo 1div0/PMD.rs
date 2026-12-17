@@ -373,7 +373,7 @@ fn tidying_makes_a_tree_that_can_be_written() {
             "*a bc*",
         ),
         (vec![strong(vec![emph(vec![text("a")])])], "***a***"),
-        // Strong text that touches both ends of emphasis is beside it.
+        // Strong text that touches both ends of emphasis stays inside it.
         (
             vec![emph(vec![
                 strong(vec![text("a")]),
@@ -382,9 +382,9 @@ fn tidying_makes_a_tree_that_can_be_written() {
                 text("d"),
                 strong(vec![text("e")]),
             ])],
-            "***a****b* ***c****d****e***",
+            "_**a**b **c**d**e**_",
         ),
-        // Only where it has to be.
+        // Underscores where asterisks would not do, in a line that has both.
         (
             vec![
                 emph(vec![text("a"), strong(vec![text("b")])]),
@@ -395,7 +395,7 @@ fn tidying_makes_a_tree_that_can_be_written() {
                     strong(vec![text("e")]),
                 ]),
             ],
-            "*a**b*** ***c****d****e***",
+            "_a**b**_ _**c**d**e**_",
         ),
         // Two code spans that touch are one.
         (
@@ -647,8 +647,9 @@ fn any_tidy_tree_is_written_as_it_is_read() {
                 assert_eq!(read(&text), bare(&blocks), "round {round}:\n{text}");
                 written += 1;
             }
-            // Three stretches of different emphasis that touch: the runs
-            // of asterisks between them pair by the rule of three.
+            // Stretches of different emphasis that touch each other and a
+            // word: asterisks pair in another way, and underscores open
+            // and close nothing beside a word.
             Err(refused) if refused.reason.starts_with("emphasis is nested") => nested += 1,
             // Emphasis that starts or ends with punctuation and touches a
             // word there. The made-up text is mostly punctuation, so this
@@ -658,11 +659,11 @@ fn any_tidy_tree_is_written_as_it_is_read() {
         }
     }
     assert!(
-        written > 2700,
+        written > 3300,
         "{written} written, {nested} nested, {beside} beside a word"
     );
     assert!(
-        nested < 100 && beside < 1200,
+        nested < 10 && beside < 700,
         "{nested} nested, {beside} beside a word"
     );
 }
@@ -752,15 +753,58 @@ fn emphasis_with_punctuation_at_its_end_is_written_unless_a_word_touches_it() {
 }
 
 #[test]
+fn emphasis_that_asterisks_cannot_say_is_written_with_underscores_too() {
+    let emph = |content: Vec<Inline>| Inline::Emph(content);
+    let strong = |content: Vec<Inline>| Inline::Strong(content);
+    // Emphasis in emphasis of its own kind.
+    assert_eq!(written(vec![emph(vec![emph(vec![text("a")])])]), "*_a_*");
+    assert_eq!(
+        written(vec![strong(vec![strong(vec![text("a")])])]),
+        "****a****"
+    );
+    // Strong text at both ends of emphasis: with asterisks, the second pair
+    // would close the emphasis.
+    let both = emph(vec![
+        strong(vec![text("a")]),
+        text("b"),
+        strong(vec![text("c")]),
+    ]);
+    assert_eq!(written(vec![both]), "_**a**b**c**_");
+    // Three stretches that touch: each has the mark that the one before
+    // it does not have, and so has emphasis inside emphasis.
+    let three = vec![
+        emph(vec![text("a")]),
+        emph(vec![strong(vec![text("b")])]),
+        strong(vec![text("c")]),
+    ];
+    assert_eq!(written(three), "*a*_**b**_**c**");
+    // Asterisks where they do: nothing changes for what they can say.
+    let plain = vec![
+        emph(vec![text("a "), strong(vec![text("b")]), text(" c")]),
+        text(" "),
+        emph(vec![strong(vec![text("d")])]),
+    ];
+    assert_eq!(written(plain), "*a **b** c* ***d***");
+    // Three asterisks are strong text in emphasis. The other way round has
+    // a mark of each kind.
+    let around = strong(vec![emph(vec![text("d")])]);
+    assert_eq!(written(vec![around]), "**_d_**");
+}
+
+#[test]
 fn what_the_text_cannot_say_is_refused_with_its_cause() {
     let strong = |word: &str| Inline::Strong(vec![text(word)]);
-    // The second pair of asterisks would close the emphasis, not open more.
-    let nested = paragraph(vec![Inline::Emph(vec![
-        strong("a"),
-        text("b"),
+    // Emphasis that ends with strong text, then strong text, between two
+    // words: asterisks pair in another way, and an underscore opens and
+    // closes nothing beside a word.
+    let nested = paragraph(vec![
+        text("x"),
+        Inline::Emph(vec![text("a"), strong("b")]),
         strong("c"),
-    ])]);
-    assert!(body(&[nested]).unwrap_err().reason.contains("emphasis"));
+        text("y"),
+    ]);
+    let cause = body(&[nested]).unwrap_err().reason;
+    assert!(cause.starts_with("emphasis is nested"), "{cause}");
     // With a space before it, it can only open.
     let spaced = paragraph(vec![Inline::Emph(vec![
         strong("a"),

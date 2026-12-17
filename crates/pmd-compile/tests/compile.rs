@@ -303,11 +303,16 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
     let markdown = "| a |\n|---|\n| `b\\|c` |";
     assert_eq!(body(markdown), markdown);
     assert!(notes(markdown).is_empty());
-    // Strong text that touches both ends of emphasis is beside it.
+    // Emphasis that asterisks cannot say keeps its underscores, and the
+    // other emphasis of the paragraph has them too.
     assert_eq!(
         body("_**a**b**c**_ and *a **b** c*"),
-        "***a****b****c*** and *a **b** c*"
+        "_**a**b**c**_ and _a **b** c_"
     );
+    assert_eq!(body("*a **b** c* and __d__"), "*a **b** c* and **d**");
+    // Emphasis, emphasis in strong text and strong text that touch.
+    assert_eq!(body("*a*__*b*__**c**"), "_a**b**_**c**");
+    assert_eq!(body("x*a*__*b*__**c**y"), "x*a*_**b**_**c**y");
     // A brace in a quoted value does not start the block of a heading.
     assert_eq!(
         body("## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/{id} {.get}"),
@@ -322,13 +327,6 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
 
 #[test]
 fn what_pmd_cannot_say_is_an_error_at_its_line() {
-    // Emphasis, emphasis in strong text and strong text that touch: the
-    // asterisks between them pair by the rule of three.
-    let nested = compiled_with("text\n\n*a*__*b*__**c**", None).unwrap_err();
-    assert_eq!(
-        nested.to_string(),
-        "3: emphasis is nested in a way that asterisks cannot say"
-    );
     let deep = format!("text\n\n{}a", "> ".repeat(33));
     let deep = compiled_with(&deep, None).unwrap_err();
     assert_eq!(deep.line, Some(3));
