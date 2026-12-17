@@ -44,6 +44,16 @@ impl Opener<'_> {
     }
 }
 
+/// A bracket that is still open.
+struct Bracket {
+    /// Its index among the nodes.
+    node: usize,
+    /// How deep the nesting of what has come after it is. It is kept here,
+    /// and not counted when the bracket closes, so that many brackets that
+    /// close one after another are read in linear time.
+    deepest: u8,
+}
+
 /// What a closing bracket completed, apart from its content. A link and an
 /// image have a target and a title.
 enum Closed {
@@ -55,8 +65,17 @@ enum Closed {
 pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     let b = src.as_bytes();
     let mut nodes: Vec<Node<'_>> = Vec::new();
-    // Indices in `nodes` of brackets that are still open.
-    let mut brackets: Vec<usize> = Vec::new();
+    // The brackets that are still open.
+    let mut brackets: Vec<Bracket> = Vec::new();
+    let opens = |brackets: &mut Vec<Bracket>, node: usize| {
+        brackets.push(Bracket { node, deepest: 0 });
+    };
+    // Something nested `level` deep has come, in the innermost open bracket.
+    let deepen = |brackets: &mut Vec<Bracket>, level: u8| {
+        if let Some(last) = brackets.last_mut() {
+            last.deepest = last.deepest.max(level);
+        }
+    };
     // A link holds no link: once a link has come, the brackets of links that
     // were open around it close nothing. They are the lowest of `brackets`,
     // this many.
@@ -130,13 +149,13 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             }
             b'!' if b.get(pos + 1) == Some(&b'[') => {
                 flush(&mut nodes, &mut text);
-                brackets.push(nodes.len());
+                opens(&mut brackets, nodes.len());
                 nodes.push(Node::Open(Opener::Image));
                 pos += 2;
             }
             b'[' => {
                 flush(&mut nodes, &mut text);
-                brackets.push(nodes.len());
+                opens(&mut brackets, nodes.len());
                 nodes.push(Node::Open(Opener::Link));
                 pos += 1;
             }
@@ -163,7 +182,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     pos = after + len;
                 } else if !name.is_empty() && b.get(after) == Some(&b'[') {
                     flush(&mut nodes, &mut text);
-                    brackets.push(nodes.len());
+                    opens(&mut brackets, nodes.len());
                     nodes.push(Node::Open(Opener::Directive(name)));
                     pos = after + 1;
                 } else {
@@ -172,7 +191,11 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                 }
             }
             b']' => {
-                let Some(open) = brackets.pop() else {
+                let Some(Bracket {
+                    node: open,
+                    deepest,
+                }) = brackets.pop()
+                else {
                     text.push(']');
                     pos += 1;
                     continue;
@@ -184,7 +207,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     Node::Open(opener) => opener,
                     _ => Opener::Link,
                 };
-                let closed = if !active || depth(&nodes[open + 1..]) >= MAX_DEPTH {
+                let closed = if !active || deepest >= MAX_DEPTH {
                     None
                 } else {
                     match opener {
@@ -207,7 +230,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     Some((closed, end)) => {
                         flush(&mut nodes, &mut text);
                         let inner: Vec<Node<'_>> = nodes.drain(open + 1..).collect();
-                        let level = depth(&inner) + 1;
+                        let level = deepest + 1;
                         nodes.pop();
                         let content = resolve_emphasis(inner);
                         let inline = match closed {
@@ -231,10 +254,13 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                             },
                         };
                         nodes.push(Node::Inline(inline, level));
+                        deepen(&mut brackets, level);
                         pos = end;
                     }
                     None => {
+                        // What it held is now in the bracket around it.
                         nodes[open] = Node::Inline(Inline::Text(opener.literal()), 0);
+                        deepen(&mut brackets, deepest);
                         text.push(']');
                         pos += 1;
                     }
@@ -269,6 +295,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                         content,
                     };
                     nodes.push(Node::Inline(link, 1));
+                    deepen(&mut brackets, 1);
                     pos += len;
                 }
                 None => match html::inline(src, pos, &mut missing) {
@@ -603,6 +630,16 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
             };
             let level = depth(&out[k + 1..]) + 1;
             if level > MAX_DEPTH {
+                // Nothing pairs around what is nested as deep as can be: a
+                // run before it opens nothing any more. So no later run looks
+                // for one there, and many runs that close one after another
+                // are read in linear time.
+                let deep =
+                    |node: &Node<'_>| matches!(node, Node::Inline(_, level) if *level >= MAX_DEPTH);
+                let wall = out.iter().rposition(deep).map_or(0, |at| at + 1);
+                for f in floor.iter_mut().flatten().flatten() {
+                    *f = (*f).max(wall);
+                }
                 break;
             }
             let used = if count >= 2 && have >= 2 { 2 } else { 1 };
@@ -1205,6 +1242,34 @@ mod tests {
         assert_eq!(height(&parse_inlines(&deep)), usize::from(MAX_DEPTH));
         let deep = format!("{}x{}", ":a[".repeat(100), "]".repeat(100));
         assert_eq!(height(&parse_inlines(&deep)), usize::from(MAX_DEPTH));
+    }
+
+    #[test]
+    fn deep_nests_that_close_are_read_in_linear_time() {
+        // Past the deepest nesting that is read, what closes is text. Each
+        // of these took a time that grew with the square of its length.
+        let n = 50_000;
+        let started = std::time::Instant::now();
+        for (open, close) in [
+            ("[", "]"),
+            ("[a", "](b:c)"),
+            ("![a", "](b:c)"),
+            ("[![a", "](b:c)]"),
+            (":a[", "]"),
+            ("*a ", " a*"),
+            ("_a ", " a_"),
+            ("**a ", " a**"),
+            ("***a ", " a***"),
+            ("*a ", " a**"),
+            ("*a _b ", " b_ a*"),
+            ("*a _b ", " a* b_"),
+            ("[*a ", "*]"),
+            ("*[a", "]*"),
+            ("*a ", "]"),
+        ] {
+            parse_inlines(&format!("{}{}", open.repeat(n), close.repeat(n)));
+        }
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
