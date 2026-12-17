@@ -1,11 +1,13 @@
 //! The body against CommonMark, on the examples of the CommonMark
 //! specification: how the parser reads each, beside a CommonMark reader, is
-//! recorded, and no line changes a block that is complete.
+//! recorded, no line changes a block that is complete, and what is read is
+//! written back.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
+use pmd_compile::write;
 use pmd_parser::{Align, Block, BlockKind, Inline, check, parse};
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
@@ -468,6 +470,73 @@ const PIECES: [&str; 44] = [
     "",
 ];
 
+/// A body made up of some of the pieces.
+fn of_pieces(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for piece in 0..2 + dice.roll(7) {
+        if piece > 0 {
+            body.push_str(["\n", "\n\n"][dice.roll(2)]);
+        }
+        body.push_str(PIECES[dice.roll(PIECES.len())]);
+    }
+    body
+}
+
+/// What a line is made up of, for bodies that are not made of blocks that
+/// mean something: marks, and characters written by name or by number.
+const MARKS: &[&str] = &[
+    "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":", "::",
+    "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ", "12.", "-", "---",
+    "<", "^", "_", "__", "~~", "é", "\u{a0}", "\t", "=", "\"", ".", "&", "&amp;", "&#32;", "&#9;",
+    "&nbsp;", "&#10;", "1;", ";", "  ", "x:y", "](x:y)",
+];
+
+/// A body of a few lines, each made up of some of the marks.
+fn of_marks(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for _ in 0..1 + dice.roll(5) {
+        if dice.roll(5) == 0 {
+            body.push('\n');
+        }
+        for _ in 0..1 + dice.roll(7) {
+            body.push_str(MARKS[dice.roll(MARKS.len())]);
+        }
+        body.push('\n');
+    }
+    body
+}
+
+/// What the parser reads, the writer writes: the tree of every example that
+/// is read, and of every made-up body that is read, is written as text that
+/// is read as that tree. A tree that the writer refuses, as it does some
+/// emphasis beside a word, is not among them.
+#[test]
+fn every_body_that_is_read_is_written_back() {
+    let mut bodies = examples();
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    bodies.extend((0..2000).map(|_| of_pieces(&mut dice)));
+    bodies.extend((0..20000).map(|_| of_marks(&mut dice)));
+    let mut read = 0;
+    for body in &bodies {
+        let whole = file(body);
+        let Ok(document) = parse(&whole) else {
+            continue;
+        };
+        read += 1;
+        let text = write::body(&document.body)
+            .unwrap_or_else(|refused| panic!("read and not written, {}:\n{body}", refused.reason));
+        let again = file(&text);
+        let again = parse(&again).unwrap().body;
+        assert_eq!(
+            write::bare(&again),
+            write::bare(&document.body),
+            "{body:?} is written {text:?}"
+        );
+    }
+    // Enough of the bodies are read for this to say something.
+    assert!(read > 19000, "{read} bodies read");
+}
+
 /// The body of a sample: the lines between its marker and the next one.
 fn body_of(name: &str) -> Vec<String> {
     let path = format!(
@@ -511,14 +580,7 @@ fn no_line_changes_a_block_that_is_complete() {
     );
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     for _ in 0..2000 {
-        let mut body = String::new();
-        for piece in 0..2 + dice.roll(7) {
-            if piece > 0 {
-                body.push_str(["\n", "\n\n"][dice.roll(2)]);
-            }
-            body.push_str(PIECES[dice.roll(PIECES.len())]);
-        }
-        bodies.push(lines_of(&body));
+        bodies.push(lines_of(&of_pieces(&mut dice)));
     }
 
     let (mut read, mut cuts) = (0, 0);
