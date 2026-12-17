@@ -423,7 +423,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 44] = [
+const PIECES: [&str; 49] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -467,6 +467,11 @@ const PIECES: [&str; 44] = [
     "\tfar in after a tab",
     "- ```\n\tcode after a tab\n  ```",
     " | a |\n  |---|\n   | 1 |",
+    "    code far in\n\n      and more of it",
+    "\tcode after a tab\n  \n\t\tand after two",
+    "- an item\n\n      code in the item",
+    ">     code in a quote\n>\n>     and more of it",
+    "     \\%PMD:end",
     "",
 ];
 
@@ -506,6 +511,73 @@ fn of_marks(dice: &mut Dice) -> String {
     body
 }
 
+/// What a line starts with, for bodies in which indentation says what a line
+/// is: the marks of quotes and of list items, spaces and a tab.
+const STARTS: [&str; 14] = [
+    "", "", "", "> ", ">", "- ", "* ", "1. ", "  ", "   ", "    ", " ", "\t", "+ ",
+];
+
+/// What follows the start of such a line.
+const TEXTS: [&str; 12] = [
+    "text",
+    "more",
+    "",
+    "",
+    "# heading",
+    "---",
+    "***",
+    "===",
+    "a  ",
+    "-",
+    "1.",
+    "    far",
+];
+
+/// A body of a few lines, each a few starts and a text. Two things that the
+/// CommonMark reader of this test reads in its own way are left out: a tab
+/// before the `>` of a quote, and a tab that ends a line.
+fn of_starts(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for _ in 0..1 + dice.roll(7) {
+        let mut line = String::new();
+        for _ in 0..dice.roll(4) {
+            let start = STARTS[dice.roll(STARTS.len())];
+            if !(start.starts_with('>') && line.contains('\t')) {
+                line.push_str(start);
+            }
+        }
+        line.push_str(TEXTS[dice.roll(TEXTS.len())]);
+        body.push_str(line.trim_end_matches('\t'));
+        body.push('\n');
+    }
+    body
+}
+
+/// A line that is indented by four columns or more is code, or goes on with
+/// a paragraph, or is in a list item, as its place says. Every made-up body
+/// of such lines that is read is read as a CommonMark reader reads it.
+#[test]
+fn indented_lines_are_read_as_commonmark_reads_them() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut read, mut with_code) = (0, 0);
+    for _ in 0..60_000 {
+        let body = of_starts(&mut dice);
+        let whole = file(&body);
+        let Ok(document) = parse(&whole) else {
+            continue;
+        };
+        read += 1;
+        let ours = outline(&document.body);
+        with_code += usize::from(ours.contains("code("));
+        assert_eq!(ours, commonmark(&body), "{body:?}");
+    }
+    // Enough of the bodies are read, and hold code, for this to say something.
+    assert!(
+        read > 50_000 && with_code > 20_000,
+        "{read} bodies read, {with_code} with code"
+    );
+}
+
 /// What the parser reads, the writer writes: the tree of every example that
 /// is read, and of every made-up body that is read, is written as text that
 /// is read as that tree. A tree that the writer refuses, as it does some
@@ -516,6 +588,7 @@ fn every_body_that_is_read_is_written_back() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     bodies.extend((0..2000).map(|_| of_pieces(&mut dice)));
     bodies.extend((0..20000).map(|_| of_marks(&mut dice)));
+    bodies.extend((0..10000).map(|_| of_starts(&mut dice)));
     let mut read = 0;
     for body in &bodies {
         let whole = file(body);
@@ -534,7 +607,7 @@ fn every_body_that_is_read_is_written_back() {
         );
     }
     // Enough of the bodies are read for this to say something.
-    assert!(read > 19000, "{read} bodies read");
+    assert!(read > 28000, "{read} bodies read");
 }
 
 /// The body of a sample: the lines between its marker and the next one.
@@ -564,7 +637,8 @@ fn blocks(lines: &[String]) -> Option<Vec<Block>> {
 
 /// A body can be shown while it arrives. Of the lines that have come, every
 /// block but the last is complete, and so is the last after a blank line,
-/// unless it is a list, which a blank line does not end. A complete block is
+/// unless it is a list or a code block, which a blank line does not end if
+/// the code is indented. A complete block is
 /// in the whole body as it is in the part. A part that is not read, because a
 /// code block or a directive in it is open, shows nothing new.
 #[test]
@@ -592,14 +666,14 @@ fn no_line_changes_a_block_that_is_complete() {
                 continue;
             };
             cuts += 1;
-            let list = matches!(
+            let open = matches!(
                 part.last(),
                 Some(Block {
-                    kind: BlockKind::List { .. },
+                    kind: BlockKind::List { .. } | BlockKind::Code { .. },
                     ..
                 })
             );
-            let ended = body[count - 1].trim().is_empty() && !list;
+            let ended = body[count - 1].trim().is_empty() && !open;
             let complete = if ended {
                 part.len()
             } else {

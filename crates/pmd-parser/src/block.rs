@@ -123,6 +123,9 @@ enum Leaf<'a> {
         info: &'a str,
         lines: Vec<Cow<'a, str>>,
     },
+    /// A code block of indented lines: the line it starts on, and its lines
+    /// without the four columns that indent them, the blank ones among them.
+    Indented(usize, Vec<Cow<'a, str>>),
     /// The rows of a table, the delimiter row among them.
     Table(Vec<Line<'a>>),
 }
@@ -244,6 +247,15 @@ impl<'a> Reader<'a> {
             }
             return Ok(());
         }
+        if let Leaf::Indented(_, lines) = &mut self.leaf {
+            // It goes on with lines that are indented as its first, and
+            // with blank lines, which may turn out to be after it.
+            if is_blank(rest.text) || rest.indent().0 >= 4 {
+                lines.push(indented(rest));
+                return Ok(());
+            }
+            self.close_leaf()?;
+        }
         if is_blank(rest.text) {
             return self.close_leaf();
         }
@@ -265,17 +277,13 @@ impl<'a> Reader<'a> {
             let (spaces, after) = rest.indent();
             let t = after.text;
             if spaces >= 4 {
-                // With four, the line starts no block. It is text of the
-                // paragraph that is open, and with none open it is where
-                // CommonMark reads a code block.
-                if !in_paragraph {
-                    return Err(Error::new(
-                        no,
-                        "bad-indent",
-                        "a line indented by four spaces or more, or by a tab, goes on with a paragraph and starts no block: there are no indented code blocks",
-                    ));
+                // With four, the line is text of the paragraph that is
+                // open, and with none open it starts a code block.
+                if in_paragraph {
+                    self.text(Line { no, text: t });
+                } else {
+                    self.leaf = Leaf::Indented(no, vec![indented(rest)]);
                 }
-                self.text(Line { no, text: t });
                 return Ok(());
             }
             if in_paragraph && let Some(level) = underline(t) {
@@ -453,12 +461,23 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// Ends the block that is taking lines. A code block ends only with its
-    /// closing line, so ending one here is an error.
+    /// Ends the block that is taking lines. A code block between fences
+    /// ends only with its closing line, so ending one here is an error.
     fn close_leaf(&mut self) -> Result<(), Error> {
         match std::mem::take(&mut self.leaf) {
             Leaf::None => {}
             Leaf::Paragraph(lines) => self.paragraph(&lines),
+            Leaf::Indented(line, mut lines) => {
+                // The blank lines after its last line are not of it.
+                while lines.last().is_some_and(|line| is_blank(line)) {
+                    lines.pop();
+                }
+                let kind = BlockKind::Code {
+                    info: String::new(),
+                    text: lines.join("\n"),
+                };
+                self.push(line, kind);
+            }
             Leaf::Code { line, .. } => {
                 return Err(Error::new(
                     line,
@@ -525,6 +544,18 @@ impl<'a> Reader<'a> {
 fn joined(lines: &[Line<'_>]) -> String {
     let texts: Vec<&str> = lines.iter().map(|line| line.text).collect();
     texts.join("\n")
+}
+
+/// A line of a code block of indented lines: the line without four columns
+/// of what indents it, or without all of it if it is blank and has less.
+/// Of a tab that is wider than what the line loses, the columns left are
+/// spaces.
+fn indented(rest: Rest<'_>) -> Cow<'_, str> {
+    let line = rest.skip(4);
+    match line.pad {
+        0 => Cow::Borrowed(line.text),
+        pad => Cow::Owned(format!("{}{}", " ".repeat(pad), line.text)),
+    }
 }
 
 /// What follows the `>` of a quote and the space after it, on a line that
@@ -1461,6 +1492,72 @@ mod tests {
     }
 
     #[test]
+    fn lines_indented_by_four_columns_are_a_code_block() {
+        let code = |text: &str| BlockKind::Code {
+            info: String::new(),
+            text: text.to_string(),
+        };
+        // Its lines are without four columns of what indents them.
+        assert_eq!(kinds("    a  \n      b\n    c"), [code("a  \n  b\nc")]);
+        // Nothing in it is read, and it ends at a line indented by less.
+        assert_eq!(
+            kinds("    # a *b*\n    - c\n    \\%PMD:d\n   e"),
+            [code("# a *b*\n- c\n\\%PMD:d"), para("e")]
+        );
+        // The blank lines between its lines are of it, with what they have
+        // beyond four columns. Those before it and after it are not.
+        assert_eq!(
+            kinds("\n    a\n\n      \n  \n    b\n\n      \nc"),
+            [code("a\n\n  \n\nb"), para("c")]
+        );
+        // After a paragraph such a line goes on with the paragraph, and
+        // after any other block it is code.
+        let blocks = kinds("a\n    b\n\n    c\n---\n    d\n# e\n    f");
+        assert_eq!(blocks.len(), 6);
+        assert_eq!(blocks[0], kinds("a\nb")[0]);
+        assert_eq!(
+            (&blocks[1], &blocks[2], &blocks[3], &blocks[5]),
+            (&code("c"), &BlockKind::Rule, &code("d"), &code("f"))
+        );
+        // In a list item it is indented by four more than the item, and
+        // five columns after a marker are one and four of code.
+        let list = |items: Vec<Vec<Block>>| BlockKind::List { start: None, items };
+        assert_eq!(
+            kinds("- a\n\n      b\n\n       c\n\n  d"),
+            [list(vec![vec![
+                block(1, para("a")),
+                block(3, code("b\n\n c")),
+                block(7, para("d")),
+            ]])]
+        );
+        assert_eq!(
+            kinds("-     a\n\n  b"),
+            [list(vec![vec![block(1, code("a")), block(3, para("b"))]])]
+        );
+        assert_eq!(
+            kinds("-      a\n-"),
+            [list(vec![vec![block(1, code(" a"))], vec![]])]
+        );
+        // In a quote, and after a quote that ends.
+        assert_eq!(
+            kinds(">     a\n>\n>     b\n\n    c"),
+            [BlockKind::Quote(vec![block(1, code("a\n\nb"))]), code("c")]
+        );
+        // A tab indents by four columns. One of which a list item or a
+        // quote takes a part leaves spaces.
+        assert_eq!(kinds("\ta\tb\n  \tc"), [code("a\tb\nc")]);
+        assert_eq!(kinds("-\t\ta"), [list(vec![vec![block(1, code("  a"))]])]);
+        assert_eq!(
+            kinds(">\t\ta"),
+            [BlockKind::Quote(vec![block(1, code("  a"))])]
+        );
+        assert_eq!(
+            kinds("- a\n\n\t\tb"),
+            [list(vec![vec![block(1, para("a")), block(3, code("  b"))]])]
+        );
+    }
+
+    #[test]
     fn a_tab_reaches_the_next_column_that_is_a_multiple_of_four() {
         // A tab at the start of a line is four columns of indentation.
         assert_eq!(kinds("  - a\n\n\tb"), kinds("  - a\n\n    b"));
@@ -1649,6 +1746,8 @@ mod tests {
         assert_eq!(kinds(&steps.repeat(5_000)).len(), 1);
         let far = format!("a\n{}b", " ".repeat(1_000_000));
         assert_eq!(kinds(&far).len(), 1);
+        let code = format!("{}{}b", "    a\n".repeat(100_000), "  \n".repeat(100_000));
+        assert_eq!(kinds(&code).len(), 2);
         assert!(started.elapsed().as_secs() < 5);
     }
 
@@ -1695,15 +1794,6 @@ mod tests {
         assert_eq!(code_of("::: note\ntext"), ("unclosed-directive", 1));
         assert_eq!(code_of("text\n\n:::"), ("bad-directive", 3));
         assert_eq!(code_of("::: Not Valid"), ("bad-directive", 1));
-        assert_eq!(code_of("    indented code"), ("bad-indent", 1));
-        assert_eq!(code_of("a\n\n    b"), ("bad-indent", 3));
-        assert_eq!(code_of("- a\n\n      b"), ("bad-indent", 3));
-        assert_eq!(code_of("-     five spaces"), ("bad-indent", 1));
-        assert_eq!(code_of("\ta"), ("bad-indent", 1));
-        assert_eq!(code_of("  \ta"), ("bad-indent", 1));
-        assert_eq!(code_of("-\t\ta"), ("bad-indent", 1));
-        assert_eq!(code_of(">\t\ta"), ("bad-indent", 1));
-        assert_eq!(code_of("- a\n\n\t\tb"), ("bad-indent", 3));
         assert_eq!(code_of("| a | b |\n|---|\n"), ("bad-table", 1));
         assert_eq!(code_of("| a |\n|---|\n| 1 | 2 |"), ("bad-table", 3));
         assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));
