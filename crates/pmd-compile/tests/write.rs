@@ -276,6 +276,25 @@ fn lists_are_indented_by_the_width_of_their_markers() {
         body(&[loose]).unwrap(),
         "9. nine\n\n   more\n\n10. ten\n\n11."
     );
+    // A rule that starts an item has asterisks after a hyphen, where
+    // hyphens would make the whole line a rule.
+    let rule = || block(BlockKind::Rule);
+    let ruled = vec![
+        list(None, vec![item(vec![rule(), rule()])]),
+        list(None, vec![item(vec![rule()])]),
+        list(Some(1), vec![item(vec![rule()])]),
+        list(None, vec![item(vec![list(None, vec![item(vec![rule()])])])]),
+    ];
+    assert_eq!(
+        body(&ruled).unwrap(),
+        "- ***\n\n  ---\n\n* ---\n\n1. ---\n\n- * ---"
+    );
+    // A list that starts an item has the other bullet, or three items
+    // that hold nothing, one inside another, would be a rule.
+    let empty = list(None, vec![item(vec![])]);
+    let inside = list(None, vec![item(vec![empty])]);
+    let deep = list(None, vec![item(vec![inside])]);
+    assert_eq!(body(&[deep]).unwrap(), "- * -");
 }
 
 #[test]

@@ -25,7 +25,7 @@ pub fn body(blocks: &[Block]) -> Result<String, Unwritable> {
         reason,
     };
     let mut texts: Vec<String> = Vec::with_capacity(blocks.len());
-    let marks = marks(blocks);
+    let marks = marks(blocks, None);
     for (index, block) in blocks.iter().enumerate() {
         let one = std::slice::from_ref(block);
         let mut lines = Vec::new();
@@ -309,9 +309,10 @@ enum Ends {
 /// The mark that each block has if it is a list. A bulleted list has a
 /// hyphen, or an asterisk straight after a list with hyphens, which would
 /// otherwise go on in it. In the same way a numbered list has a full stop
-/// after its numbers, or a parenthesis.
-fn marks(blocks: &[Block]) -> Vec<char> {
-    let mut before = None;
+/// after its numbers, or a parenthesis. `before` is the bullet of the list
+/// item that the blocks start, if they start one: a list that comes first in
+/// the item has the other bullet, since hyphens alone on a line are a rule.
+fn marks(blocks: &[Block], mut before: Option<char>) -> Vec<char> {
     let mark = |block: &Block| {
         let BlockKind::List { start, .. } = &block.kind else {
             before = None;
@@ -332,8 +333,14 @@ fn marks(blocks: &[Block]) -> Vec<char> {
 /// The lines of `blocks`, with a blank line between two blocks. `joins`
 /// is set in a `table` directive, where `<` and `^` join cells.
 fn blocks_of(blocks: &[Block], joins: bool) -> Vec<String> {
+    blocks_after(blocks, joins, None)
+}
+
+/// As [`blocks_of`], for the blocks of a list item that has the bullet
+/// `bullet`.
+fn blocks_after(blocks: &[Block], joins: bool, bullet: Option<char>) -> Vec<String> {
     let mut lines = Vec::new();
-    for (index, (block, mark)) in blocks.iter().zip(marks(blocks)).enumerate() {
+    for (index, (block, mark)) in blocks.iter().zip(marks(blocks, bullet)).enumerate() {
         if index > 0 {
             lines.push(String::new());
         }
@@ -491,7 +498,7 @@ fn list(start: Option<u64>, items: &[Vec<Block>], mark: char, lines: &mut Vec<St
                 .map(|block| blocks_of(std::slice::from_ref(block), false));
             each.flatten().collect()
         } else {
-            blocks_of(item, false)
+            blocks_after(item, false, start.is_none().then_some(mark))
         };
         if inner.is_empty() {
             lines.push(marker.trim_end().to_string());
@@ -499,6 +506,9 @@ fn list(start: Option<u64>, items: &[Vec<Block>], mark: char, lines: &mut Vec<St
         let indent = " ".repeat(marker.len());
         for (at, line) in inner.into_iter().enumerate() {
             lines.push(match (at, line.as_str()) {
+                // After a hyphen, hyphens would make the line a rule and
+                // no item.
+                (0, "---") if marker == "- " => "- ***".to_string(),
                 (0, _) => format!("{marker}{line}"),
                 (_, "") => String::new(),
                 _ => format!("{indent}{line}"),
