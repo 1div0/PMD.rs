@@ -448,7 +448,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 57] = [
+const PIECES: [&str; 64] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -505,6 +505,13 @@ const PIECES: [&str; 57] = [
     "- <table>\n\n  <td>\n  a cell",
     "::: note\n</div>\n:::",
     "   <?no end",
+    "[a]: to:a",
+    "[b]: <to:b>\n  'a title'\nand text with [a], [b][] and ![c][a]",
+    "[c]:\n  to:c\n===",
+    "[a][b] and [c] in text",
+    "> [c]: to:c\n> text with [c]",
+    "- [a]: to:other\n\n\n  text in the item",
+    "\\[a]: text that is no definition",
     "",
 ];
 
@@ -711,10 +718,131 @@ fn html_is_found_where_commonmark_finds_it() {
     );
 }
 
+/// What a line of a body with links by reference is made of: definitions
+/// and parts of them, and brackets that name one or name nothing.
+const NAMES: [&str; 48] = [
+    "[a]: x:a",
+    "[b]: <x:b> 'title'",
+    "[A]: x:other",
+    "[c d]: x:c \"t\"",
+    "[a]:",
+    "[b]: x:b \"t\" no",
+    "[e]: x:e (t",
+    "x:y",
+    "'t'",
+    "\"t",
+    "text",
+    "more",
+    "",
+    "",
+    "",
+    "===",
+    "---",
+    "# [a]",
+    "[a]",
+    "[b]",
+    "[c  D]",
+    "[e]",
+    "[a][b]",
+    "[a][]",
+    "[b][x]",
+    "[x][a]",
+    "[x]",
+    "![a]",
+    "![x][b]",
+    "*[a*]",
+    "[a](x:q)",
+    "[*a*][b]",
+    "[a\\]]",
+    "`[a]`",
+    "[a",
+    "]",
+    "[",
+    "[]",
+    "[ ]",
+    "(x:r)",
+    "-",
+    "- ",
+    "--",
+    "[a [b] c]",
+    "[a [x] c][b]",
+    "\\[a]",
+    "<x:z>",
+    "[x]: x:x",
+];
+
+/// A body of a few lines, each a few starts and a few of the names. Two
+/// things that the CommonMark reader of this test reads in its own way are
+/// left out: a backslash and a bracket straight after a bracket, where it
+/// reads a name, and a definition in a quote or a list item whose target is
+/// on a line without the mark of the quote or the indentation of the item,
+/// which it reads as text. A colon straight before a word and a bracket is
+/// left out too, since it is an inline directive here.
+fn of_names(dice: &mut Dice) -> String {
+    let starts = ["", "", "", "", "> ", "- ", "1. ", "  ", "    "];
+    let mut body = String::new();
+    for _ in 0..1 + dice.roll(8) {
+        for _ in 0..dice.roll(3) {
+            body.push_str(starts[dice.roll(starts.len())]);
+        }
+        for nth in 0..dice.roll(4) {
+            let at_start = body.is_empty() || body.ends_with('\n');
+            let name = NAMES[dice.roll(NAMES.len())];
+            let space = nth > 0 && dice.roll(2) == 0 && !at_start;
+            let escaped = name.starts_with("\\[") && body.ends_with(']');
+            let directive = name.starts_with(char::is_alphabetic) && body.ends_with(':');
+            if space || escaped || directive {
+                body.push(' ');
+            }
+            body.push_str(name);
+        }
+        // A target on the next line is for definitions that nothing holds.
+        let line = body.rsplit('\n').next().unwrap_or_default();
+        if line.trim_end().ends_with("]:") && line.starts_with(['>', '-', '1']) {
+            body.push_str(" x:y");
+        }
+        body.push('\n');
+    }
+    // Half of the bodies end with definitions, so that names find one.
+    if dice.roll(2) == 0 {
+        body.push_str("\n[a]: x:last\n[b]: x:b\n");
+    }
+    body
+}
+
+/// A link and an image by reference, and the definitions they name, are
+/// read as a CommonMark reader reads them: every made-up body with
+/// definitions and names that is read is read as that reader reads it.
+#[test]
+fn links_by_reference_are_read_as_commonmark_reads_them() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut read, mut named) = (0, 0);
+    for _ in 0..60_000 {
+        let body = of_names(&mut dice);
+        let whole = file(&body);
+        let Ok(document) = parse(&whole) else {
+            continue;
+        };
+        read += 1;
+        let ours = outline(&document.body);
+        named += usize::from(ours.contains("(\"x:"));
+        assert_eq!(ours, commonmark(&body), "{body:?}");
+    }
+    // Enough of the bodies are read, and hold a link or an image that names
+    // a definition, for this to say something.
+    assert!(
+        read > 55_000 && named > 25_000,
+        "{read} bodies read, {named} with a link or an image"
+    );
+}
+
 /// What the parser reads, the writer writes: the tree of every example that
 /// is read, and of every made-up body that is read, is written as text that
 /// is read as that tree. A tree that the writer refuses, as it does some
-/// emphasis beside a word, is not among them.
+/// emphasis beside a word, is not among them, but for one kind: a paragraph
+/// that starts with a tag alone on its line. It is read so after a
+/// definition, which leaves nothing in the tree, and written with nothing
+/// before it the tag starts a block of HTML. No valid file holds one.
 #[test]
 fn every_body_that_is_read_is_written_back() {
     let mut bodies = examples();
@@ -723,15 +851,34 @@ fn every_body_that_is_read_is_written_back() {
     bodies.extend((0..20000).map(|_| of_marks(&mut dice)));
     bodies.extend((0..10000).map(|_| of_starts(&mut dice)));
     bodies.extend((0..10000).map(|_| of_tags(&mut dice)));
-    let mut read = 0;
+    bodies.extend((0..10000).map(|_| of_names(&mut dice)));
+    fn starts_with_a_tag(blocks: &[Block]) -> bool {
+        blocks.iter().any(|block| match &block.kind {
+            BlockKind::Paragraph(content) => matches!(
+                content.as_slice(),
+                [Inline::Html(_)] | [Inline::Html(_), Inline::SoftBreak | Inline::HardBreak, ..]
+            ),
+            BlockKind::Quote(blocks) => starts_with_a_tag(blocks),
+            BlockKind::Directive { children, .. } => starts_with_a_tag(children),
+            BlockKind::List { items, .. } => items.iter().any(|item| starts_with_a_tag(item)),
+            _ => false,
+        })
+    }
+    let (mut read, mut tags) = (0, 0);
     for body in &bodies {
         let whole = file(body);
         let Ok(document) = parse(&whole) else {
             continue;
         };
         read += 1;
-        let text = write::body(&document.body)
-            .unwrap_or_else(|refused| panic!("read and not written, {}:\n{body}", refused.reason));
+        let text = match write::body(&document.body) {
+            Ok(text) => text,
+            Err(_) if starts_with_a_tag(&document.body) => {
+                tags += 1;
+                continue;
+            }
+            Err(refused) => panic!("read and not written, {}:\n{body}", refused.reason),
+        };
         let again = file(&text);
         let again = parse(&again).unwrap().body;
         assert_eq!(
@@ -741,7 +888,10 @@ fn every_body_that_is_read_is_written_back() {
         );
     }
     // Enough of the bodies are read for this to say something.
-    assert!(read > 38000, "{read} bodies read");
+    assert!(
+        read > 48000 && tags < 20,
+        "{read} bodies read, {tags} not written for a tag that starts a paragraph"
+    );
 }
 
 /// The body of a sample: the lines between its marker and the next one.
@@ -769,12 +919,54 @@ fn blocks(lines: &[String]) -> Option<Vec<Block>> {
     parse(&file).ok().map(|document| document.body)
 }
 
+/// What each block is and the line it starts on, and the same for the blocks
+/// that it holds, with nothing of the text of a paragraph, of a heading or of
+/// a cell.
+fn shape(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        write!(out, "{} ", block.line).unwrap();
+        match &block.kind {
+            BlockKind::Paragraph(_) => out.push_str("p "),
+            BlockKind::Heading { level, attrs, .. } => write!(out, "h{level}{attrs:?} ").unwrap(),
+            BlockKind::Quote(blocks) => write!(out, "quote[ {}] ", shape(blocks)).unwrap(),
+            BlockKind::List { start, items } => {
+                write!(out, "list{start:?}[ ").unwrap();
+                for item in items {
+                    write!(out, "item[ {}] ", shape(item)).unwrap();
+                }
+                out.push_str("] ");
+            }
+            BlockKind::Directive { children, .. } => {
+                write!(out, "directive[ {}] ", shape(children)).unwrap()
+            }
+            BlockKind::Table { align, head, rows } => {
+                let cells = |rows: &[pmd_parser::TableRow]| {
+                    let cells: Vec<usize> = rows.iter().map(|row| row.cells.len()).collect();
+                    format!("{cells:?}")
+                };
+                write!(out, "table{align:?}{}{} ", cells(head), cells(rows)).unwrap();
+            }
+            kind => write!(out, "{kind:?} ").unwrap(),
+        }
+    }
+    out
+}
+
 /// A body can be shown while it arrives. Of the lines that have come, every
 /// block but the last is complete, and so is the last after a blank line,
 /// unless it is a list, a code block or HTML, which a blank line does not
 /// end if the code is indented or the HTML waits for its end. A complete
 /// block is in the whole body as it is in the part. A part that is not read,
 /// because a code block or a directive in it is open, shows nothing new.
+///
+/// One thing can still change in a complete block: a link or an image by
+/// reference is text until its definition has come. So where a definition
+/// may still come, in the paragraph that is open or in a later line, a
+/// complete block is in the whole body what it is in the part, a paragraph
+/// or a table or a list, on the same lines and with the same blocks in it,
+/// and the text in it may be read again. Where none can come, it is the
+/// same in all.
 #[test]
 fn no_line_changes_a_block_that_is_complete() {
     let mut bodies: Vec<Vec<String>> = ["minimal", "article", "report", "invoice", "form"]
@@ -792,6 +984,9 @@ fn no_line_changes_a_block_that_is_complete() {
     }
 
     let (mut read, mut cuts) = (0, 0);
+    // Of the cuts with a definition still to come: how many there are, and
+    // at how many a complete block is read again when the rest has come.
+    let (mut waiting, mut again) = (0, 0);
     for body in &bodies {
         let Some(whole) = blocks(body) else { continue };
         read += 1;
@@ -813,8 +1008,20 @@ fn no_line_changes_a_block_that_is_complete() {
             } else {
                 part.len().saturating_sub(1)
             };
+            // A definition ends with the paragraph it is in, so one that is
+            // still to come is in a line after the last blank one.
+            let blank = body[..count]
+                .iter()
+                .rposition(|line| line.trim().is_empty());
+            let open = blank.map_or(0, |line| line + 1);
+            let defines = body[open..].iter().any(|line| line.contains("]:"));
+            let same = whole.len() >= complete && part[..complete] == whole[..complete];
+            let same_shape =
+                whole.len() >= complete && shape(&part[..complete]) == shape(&whole[..complete]);
+            waiting += usize::from(defines);
+            again += usize::from(defines && !same);
             assert!(
-                whole.len() >= complete && part[..complete] == whole[..complete],
+                if defines { same_shape } else { same },
                 "after {count} lines of:\n{}",
                 body.join("\n")
             );
@@ -822,7 +1029,8 @@ fn no_line_changes_a_block_that_is_complete() {
     }
     // Enough bodies are read, and cut at enough places, for this to say something.
     assert!(
-        read > 1500 && cuts > 10000,
-        "{read} bodies read, cut at {cuts} places"
+        read > 1500 && cuts > 10000 && again > 100,
+        "{read} bodies read, cut at {cuts} places, {waiting} of them with a definition \
+         still to come, and at {again} of those a complete block is read again"
     );
 }

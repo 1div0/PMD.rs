@@ -403,6 +403,32 @@ fn html_is_written_as_it_is_and_tidied_into_text() {
 }
 
 #[test]
+fn text_that_looks_like_a_definition_is_written_with_a_backslash() {
+    for (source, written) in [
+        (r"\[a]: b:c", r"\[a]: b:c"),
+        ("\\[a]:\nb:c 'd'", "\\[a]:\nb:c 'd'"),
+        (r"\[*a*]: b", r"\[*a*]: b"),
+        (
+            "- \\[a]: b\n\n> c\n> \\[a]: b",
+            "- \\[a]: b\n\n> c\n> [a]: b",
+        ),
+        // A link and a bracket with no colon after it need none.
+        ("[a](b:c): d", "[a](b:c): d"),
+        (r"\[a] : b", "[a] : b"),
+        // A link by reference is written with its target, and its
+        // definition is not written.
+        (
+            "[a][b] ![c] [b][]\n\n[b]: x:b 'B'\n[c]: <x:c>",
+            "[a](x:b \"B\") ![c](x:c) [b](x:b \"B\")",
+        ),
+    ] {
+        let blocks = read(source);
+        assert_eq!(body(&blocks).unwrap(), written);
+        assert_eq!(read(written), blocks, "{source}");
+    }
+}
+
+#[test]
 fn html_is_written_where_it_is_read_as_the_html_it_is() {
     for (source, written) in [
         // A line inside a tag has no backslash, where a line of text has one.

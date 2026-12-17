@@ -397,6 +397,16 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
                 ..Place::default()
             };
             run(&mut text, content, place, Ends::Line, &mut held);
+            // Text that starts as a definition starts would be read as
+            // one, and leave nothing in the paragraph: a label in brackets
+            // and a colon. A link starts with a bracket too, and is none.
+            let label = matches!(content.first(), Some(Inline::Text(_)))
+                && text.starts_with('[')
+                && text.contains("]:");
+            if label {
+                text.insert(0, '\\');
+                held.iter_mut().for_each(|at| *at += 1);
+            }
             lines.extend(guarded_lines(&text, &held));
         }
         BlockKind::Code { info, text } => {

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
+use crate::definitions::Definitions;
 use crate::entities::unescaped;
 use crate::error::Error;
 use crate::html;
@@ -100,6 +101,9 @@ struct Holder {
     /// The mark of the list that the last of `blocks` is, while an item can
     /// still join it.
     list: Option<u8>,
+    /// Whether it has held a paragraph that was definitions and nothing else,
+    /// which leaves no block.
+    defined: bool,
 }
 
 enum Holding {
@@ -146,17 +150,49 @@ enum Leaf<'a> {
 struct Reader<'a> {
     open: Vec<Holder>,
     leaf: Leaf<'a>,
+    /// The definitions that a link or an image by reference names. With
+    /// none, the body is read for its definitions alone: the text of its
+    /// paragraphs, headings and tables is not read.
+    named: Option<&'a Definitions>,
+    /// The definitions that the paragraphs read so far start with.
+    found: Definitions,
 }
 
+/// Reads a body. A link by reference can name a definition that comes after
+/// it, so the definitions are looked for first: the lines are read once for
+/// them alone, which finds the paragraphs and reads no text. A definition
+/// has a bracket and a colon after its name, and a body with none of those,
+/// as most are, is read once.
 pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>, Error> {
+    let mut named = Definitions::default();
+    if content.contains("]:") {
+        // A body that is refused is refused below, for its first error.
+        if let Ok((_, found)) = read(content, first_line, None) {
+            named = found;
+        }
+    }
+    read(content, first_line, Some(&named)).map(|(blocks, _)| blocks)
+}
+
+/// Reads a body in which links and images by reference name the definitions
+/// `named`: its blocks, and the definitions that it holds. With no `named`,
+/// the blocks are there with no text in them.
+fn read(
+    content: &str,
+    first_line: usize,
+    named: Option<&Definitions>,
+) -> Result<(Vec<Block>, Definitions), Error> {
     let mut reader = Reader {
         open: vec![Holder {
             kind: Holding::Body,
             line: first_line,
             blocks: Vec::new(),
             list: None,
+            defined: false,
         }],
         leaf: Leaf::None,
+        named,
+        found: Definitions::default(),
     };
     if !content.is_empty() {
         for (i, text) in content.split('\n').enumerate() {
@@ -168,11 +204,8 @@ pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>,
     }
     reader.close_to(1)?;
     reader.close_leaf()?;
-    Ok(reader
-        .open
-        .pop()
-        .map(|body| body.blocks)
-        .unwrap_or_default())
+    let blocks = reader.open.pop().map(|body| body.blocks);
+    Ok((blocks.unwrap_or_default(), reader.found))
 }
 
 impl<'a> Reader<'a> {
@@ -198,6 +231,7 @@ impl<'a> Reader<'a> {
                     // line ends an item that holds nothing yet.
                     let nothing = held + 1 == self.open.len()
                         && self.open[held].blocks.is_empty()
+                        && !self.open[held].defined
                         && matches!(self.leaf, Leaf::None);
                     if blank && nothing {
                         break;
@@ -299,8 +333,12 @@ impl<'a> Reader<'a> {
 
         // What the line starts. A quote and a list item start on the line
         // what the rest of it starts.
+        // Whether the paragraph over the line was definitions and nothing
+        // else: no heading comes of it, and the line starts what it would
+        // start in a paragraph, which is text unless it is a rule.
+        let mut emptied = false;
         loop {
-            let in_paragraph = matches!(self.leaf, Leaf::Paragraph(_));
+            let in_paragraph = emptied || matches!(self.leaf, Leaf::Paragraph(_));
             // Up to three spaces before a block say nothing.
             let (spaces, after) = rest.indent();
             let t = after.text;
@@ -314,19 +352,26 @@ impl<'a> Reader<'a> {
                 }
                 return Ok(());
             }
-            if in_paragraph && let Some(level) = underline(t) {
+            if in_paragraph
+                && !emptied
+                && let Some(level) = underline(t)
+            {
                 // A line of `=` or of `-` under the text makes it a heading.
                 let Leaf::Paragraph(lines) = std::mem::take(&mut self.leaf) else {
                     unreachable!()
                 };
                 let text = joined(&lines);
-                let (content, attrs) = split_trailing_attrs(text.trim_end_matches(BLANKS));
+                let Some((line, text)) = self.defined(lines[0].no, &text) else {
+                    emptied = true;
+                    continue;
+                };
+                let (content, attrs) = split_trailing_attrs(text);
                 let kind = BlockKind::Heading {
                     level,
                     attrs,
-                    content: parse_inlines(content),
+                    content: self.inlines(content),
                 };
-                self.push(lines[0].no, kind);
+                self.push(line, kind);
                 return Ok(());
             }
             match start_of(t, in_paragraph) {
@@ -390,7 +435,7 @@ impl<'a> Reader<'a> {
                     let kind = BlockKind::Heading {
                         level,
                         attrs,
-                        content: parse_inlines(without_closing(content)),
+                        content: self.inlines(without_closing(content)),
                     };
                     self.push(no, kind);
                 }
@@ -477,10 +522,39 @@ impl<'a> Reader<'a> {
 
     fn paragraph(&mut self, lines: &[Line<'a>]) {
         let text = joined(lines);
+        if let Some((line, text)) = self.defined(lines[0].no, &text) {
+            let kind = BlockKind::Paragraph(self.inlines(text));
+            self.push(line, kind);
+        }
+    }
+
+    /// The content of a paragraph or of a heading, read unless the body is
+    /// read for its definitions alone.
+    fn inlines(&self, text: &str) -> Vec<Inline> {
+        self.named
+            .map_or_else(Vec::new, |named| parse_inlines(text, named))
+    }
+
+    /// Takes the definitions that the lines of a paragraph start with, which
+    /// leave nothing in the tree. `text` is the lines, and the first of them
+    /// is line `line`. Gives the text that is left, with the line it starts
+    /// on, or nothing if the lines were definitions and nothing else.
+    fn defined<'t>(&mut self, line: usize, text: &'t str) -> Option<(usize, &'t str)> {
+        let start = self.found.leading(text);
         // The spaces that end a line stay, but for the last line: two or
         // more of them before a line end are a hard break.
-        let kind = BlockKind::Paragraph(parse_inlines(text.trim_end_matches(BLANKS)));
-        self.push(lines[0].no, kind);
+        let rest = text[start..].trim_start_matches(BLANKS);
+        let rest = rest.trim_end_matches(BLANKS);
+        if rest.is_empty() {
+            // No block, but what was there is not of the list before it,
+            // and an item that holds it does not start with a blank line.
+            if let Some(top) = self.open.last_mut() {
+                top.list = None;
+                top.defined = true;
+            }
+            return None;
+        }
+        Some((line + text[..start].matches('\n').count(), rest))
     }
 
     /// Opens a block that holds blocks.
@@ -497,6 +571,7 @@ impl<'a> Reader<'a> {
             line,
             blocks: Vec::new(),
             list: None,
+            defined: false,
         });
         Ok(())
     }
@@ -536,7 +611,12 @@ impl<'a> Reader<'a> {
                 ));
             }
             Leaf::Table(rows) => {
-                let (kind, _) = parse_table(&rows, 0)?;
+                // Read for its definitions alone, a body has a block where
+                // each table is, and what the block is makes no difference.
+                let kind = match self.named {
+                    Some(named) => parse_table(&rows, 0, named)?.0,
+                    None => BlockKind::Rule,
+                };
                 self.push(rows[0].no, kind);
             }
         }
@@ -871,8 +951,8 @@ fn delimiter_row(t: &str) -> Option<Vec<Align>> {
         .collect()
 }
 
-fn cell(text: &str) -> Cell {
-    let mut content = parse_inlines(text);
+fn cell(text: &str, named: &Definitions) -> Cell {
+    let mut content = parse_inlines(text, named);
     pipes_in_code(&mut content);
     let plain = match content.as_slice() {
         [] => true,
@@ -918,7 +998,11 @@ fn join_cells(block: &mut Block) {
     }
 }
 
-fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), Error> {
+fn parse_table(
+    lines: &[Line<'_>],
+    start: usize,
+    named: &Definitions,
+) -> Result<(BlockKind, usize), Error> {
     fn bad(line: usize, message: String) -> Error {
         Error::new(line, "bad-table", message)
     }
@@ -939,7 +1023,7 @@ fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), E
         Ok(TableRow {
             line: l.no,
             attrs,
-            cells: cells.into_iter().map(cell).collect(),
+            cells: cells.into_iter().map(|text| cell(text, named)).collect(),
         })
     };
 
@@ -1991,5 +2075,107 @@ mod tests {
         assert_eq!(code_of("| a |\n|---|\n| 1 | 2 |"), ("bad-table", 3));
         assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));
         assert_eq!(code_of(&"> ".repeat(40)).0, "too-deep");
+    }
+
+    fn to(target: &str, text: &str) -> Inline {
+        Inline::Link {
+            target: target.to_string(),
+            title: String::new(),
+            content: vec![t(text)],
+        }
+    }
+
+    #[test]
+    fn a_definition_leaves_no_block_and_is_named_from_anywhere() {
+        let a = || BlockKind::Paragraph(vec![to("to:a", "a")]);
+        // Before the link, after it, and in a block that holds blocks.
+        assert_eq!(kinds("[a]: to:a\n\n[a]"), [a()]);
+        assert_eq!(kinds("[a]\n\n[a]: to:a"), [a()]);
+        assert_eq!(kinds("[a]\n\n> [a]: to:a"), [a(), BlockKind::Quote(vec![])]);
+        assert_eq!(kinds("[a]\n\n- > [a]: to:a").len(), 2);
+        assert_eq!(kinds("::: note\n[a]: to:a\n:::\n[a]")[1], a());
+        // Of two with one name, the first.
+        assert_eq!(kinds("[a]\n\n[a]: to:a\n[A]: to:b"), [a()]);
+        // In a heading and in a cell.
+        let BlockKind::Heading { content, .. } = &kinds("# [a]\n\n[a]: to:a")[0] else {
+            panic!()
+        };
+        assert_eq!(content, &[to("to:a", "a")]);
+        let BlockKind::Table { rows, .. } = &kinds("| x |\n|---|\n| [a] |\n\n[a]: to:a")[0] else {
+            panic!()
+        };
+        assert_eq!(rows[0].cells[0].content, [to("to:a", "a")]);
+        // The text after the definitions is the paragraph, on its own line.
+        assert_eq!(
+            parse_body("[a]: to:a\n[b]:\n  to:b\n  text [b]\n\nmore", 5).unwrap(),
+            [
+                block(8, BlockKind::Paragraph(vec![t("text "), to("to:b", "b")])),
+                block(10, para("more")),
+            ]
+        );
+        // A definition does not end a paragraph.
+        assert_eq!(
+            kinds("text\n[a]: to:a"),
+            [BlockKind::Paragraph(vec![
+                t("text"),
+                Inline::SoftBreak,
+                t("[a]: to:a")
+            ])]
+        );
+        // With no definition, the brackets are text.
+        assert_eq!(kinds("[a][b] [a][] [a]"), [para("[a][b] [a][] [a]")]);
+    }
+
+    #[test]
+    fn definitions_alone_are_no_paragraph() {
+        // A line under them makes no heading of them: it is what it is alone.
+        assert_eq!(
+            kinds("[a]: to:a\n===\n[a]"),
+            [BlockKind::Paragraph(vec![
+                t("==="),
+                Inline::SoftBreak,
+                to("to:a", "a")
+            ])]
+        );
+        assert_eq!(kinds("[a]: to:a\n---"), [BlockKind::Rule]);
+        let heading = parse_body("[a]: to:a\ntext\n---", 1).unwrap();
+        assert_eq!(heading[0].line, 2);
+        assert!(matches!(
+            heading[0].kind,
+            BlockKind::Heading { level: 2, .. }
+        ));
+        // They are not of the list before them, and an item that starts with
+        // them does not start with a blank line.
+        let lists = kinds("- x\n\n[a]: to:a\n\n- y");
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        let item = kinds("- [a]: to:a\n\n\n  text");
+        let [BlockKind::List { items, .. }] = item.as_slice() else {
+            panic!("{item:?}")
+        };
+        assert_eq!(items[0].len(), 1);
+    }
+
+    #[test]
+    fn many_definitions_are_read_once() {
+        let started = std::time::Instant::now();
+        let n = 100_000;
+        let numbered: String = (0..n).map(|i| format!("[a{i}]: b\n\n[a{i}]\n\n")).collect();
+        for (body, blocks) in [
+            ("[a]: b\n".repeat(n), 0),
+            ("[a]: b\n\n".repeat(n), 0),
+            ("[a]: b\n\"c\n".repeat(n), 1),
+            ("[a]: b \"\n".repeat(n), 0),
+            ("[a]: b\n'\n".repeat(n), 0),
+            ("[a]: b (\n".repeat(n), 1),
+            ("[a]:\n".repeat(n), 0),
+            ("[a\n".repeat(n), 1),
+            ("[a]: b\n\n[a]\n\n".repeat(n), n),
+            (numbered, n),
+            (format!("{}\n\n[a]: b", "[a] ".repeat(n)), 1),
+            (format!("[a]: b\n\n{}", "[a][".repeat(n)), 1),
+        ] {
+            assert_eq!(kinds(&body).len(), blocks, "{}", &body[..20]);
+        }
+        assert!(started.elapsed().as_secs() < 10);
     }
 }

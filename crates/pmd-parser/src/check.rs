@@ -712,6 +712,20 @@ mod tests {
     }
 
     #[test]
+    fn a_target_given_by_a_definition_is_checked_where_it_is_used() {
+        let body = "[a] and [b][a]\n\n![c][d]\n\n[e]\n\n[a]: other.pmd\n[d]: https://example.com/w.png \"t\"\n[e]: #nowhere\n[f]: unused.pmd";
+        assert_eq!(
+            codes(body, ""),
+            [
+                ("relative-link", 4),
+                ("relative-link", 4),
+                ("external-image", 6),
+                ("unknown-id", 8)
+            ]
+        );
+    }
+
+    #[test]
     fn html_is_reported_once_for_the_lines_of_a_block() {
         let body = "a <b>c</b> [d](e.pmd) <i>\n\n<div>\nf\n</div>\n\n\\<b> `<b>` 1<2\n\n- g <!-- h -->\n\n| <br> |\n|--|\n| <br> <br> |";
         assert_eq!(

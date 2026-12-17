@@ -1,6 +1,6 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
-# Written by the test `commonmark`. Of 652: read the same 569, read as something else 77,
-# refused for their syntax 6. Of those that are read, 123 are not valid, for the
+# Written by the test `commonmark`. Of 652: read the same 646, read as something else 0,
+# refused for their syntax 6. Of those that are read, 186 are not valid, for the
 # rule that follows the word.
 1 same
 2 same
@@ -24,7 +24,7 @@
 20 same
 21 same raw-html
 22 same relative-link
-23 other
+23 same relative-link
 24 same
 25 same
 26 same
@@ -34,7 +34,7 @@
 30 same
 31 same raw-html
 32 same relative-link
-33 other
+33 same relative-link
 34 same
 35 same
 36 same
@@ -193,33 +193,33 @@
 189 same raw-html
 190 same raw-html
 191 same raw-html
-192 other
-193 other
-194 other
-195 other raw-html
-196 other
+192 same relative-link
+193 same relative-link
+194 same relative-link
+195 same relative-link
+196 same relative-link
 197 same
-198 other
+198 same relative-link
 199 same
-200 other
+200 same relative-link
 201 same raw-html
-202 other
-203 other
-204 other
-205 other
-206 other
-207 other
-208 other
+202 same relative-link
+203 same relative-link
+204 same relative-link
+205 same relative-link
+206 same relative-link
+207 same
+208 same
 209 same
-210 other
+210 same
 211 same
 212 same
 213 same
-214 other
-215 other
-216 other
-217 other
-218 other
+214 same relative-link
+215 same relative-link
+216 same relative-link
+217 same relative-link
+218 same relative-link
 219 same
 220 same
 221 same
@@ -318,7 +318,7 @@
 314 same
 315 same
 316 same
-317 other
+317 same
 318 same
 319 same
 320 same
@@ -528,73 +528,73 @@
 524 same raw-html
 525 same
 526 same
-527 other
-528 other
-529 other
-530 other
-531 other external-image
-532 other relative-link
-533 other
-534 other
-535 other
-536 other raw-html
-537 other
-538 other
-539 other
-540 other
-541 other
-542 other
-543 other
-544 other
-545 other
+527 same relative-link
+528 same relative-link
+529 same relative-link
+530 same relative-link
+531 same relative-link
+532 same relative-link
+533 same relative-link
+534 same relative-link
+535 same relative-link
+536 same raw-html
+537 same
+538 same
+539 same relative-link
+540 same relative-link
+541 same relative-link
+542 same relative-link
+543 same relative-link
+544 same relative-link
+545 same
 546 same
 547 same
 548 same
-549 other
-550 other
+549 same relative-link
+550 same relative-link
 551 same
 552 same
-553 other
-554 other
-555 other
-556 other
-557 other
-558 other
-559 other
-560 other
-561 other
-562 other
-563 other
-564 other
-565 other
-566 other
-567 other relative-link
-568 other
-569 other
-570 other
-571 other
+553 same relative-link
+554 same relative-link
+555 same relative-link
+556 same relative-link
+557 same relative-link
+558 same relative-link
+559 same relative-link
+560 same relative-link
+561 same relative-link
+562 same relative-link
+563 same
+564 same relative-link
+565 same relative-link
+566 same relative-link
+567 same relative-link
+568 same relative-link
+569 same relative-link
+570 same relative-link
+571 same relative-link
 572 same external-image
-573 other
+573 same external-image
 574 same external-image
 575 same external-image
-576 other
-577 other
+576 same external-image
+577 same external-image
 578 same external-image
 579 same external-image
 580 same external-image
 581 same external-image
-582 other
-583 other
-584 other
-585 other
-586 other
-587 other
-588 other
-589 other
+582 same external-image
+583 same external-image
+584 same external-image
+585 same external-image
+586 same external-image
+587 same external-image
+588 same external-image
+589 same external-image
 590 same
-591 other
-592 other
-593 other
+591 same external-image
+592 same
+593 same relative-link
 594 same
 595 same
 596 same

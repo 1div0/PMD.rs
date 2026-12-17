@@ -16,6 +16,7 @@ mod base64;
 mod block;
 mod check;
 mod container;
+mod definitions;
 mod edit;
 mod entities;
 mod error;

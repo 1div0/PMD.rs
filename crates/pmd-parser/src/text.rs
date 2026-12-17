@@ -54,10 +54,11 @@ fn collect(inlines: &[Inline], out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definitions::Definitions;
     use crate::inline::parse_inlines;
 
     fn text(src: &str) -> String {
-        text_of(&parse_inlines(src))
+        text_of(&parse_inlines(src, &Definitions::default()))
     }
 
     #[test]

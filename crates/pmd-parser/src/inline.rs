@@ -1,5 +1,6 @@
 use crate::ast::{Attrs, Inline};
 use crate::attrs::parse_attrs_at;
+use crate::definitions::{Definitions, label_at};
 use crate::entities::reference;
 use crate::html;
 use crate::unicode::{is_punctuation, is_whitespace};
@@ -48,6 +49,10 @@ impl Opener<'_> {
 struct Bracket {
     /// Its index among the nodes.
     node: usize,
+    /// Where the text after it starts.
+    from: usize,
+    /// Whether a bracket was opened after it.
+    holds: bool,
     /// How deep the nesting of what has come after it is. It is kept here,
     /// and not counted when the bracket closes, so that many brackets that
     /// close one after another are read in linear time.
@@ -62,13 +67,23 @@ enum Closed {
     Directive(String, Attrs),
 }
 
-pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
+/// Reads the content of a paragraph, a heading or a cell. `named` is the
+/// definitions of the body, which a link or an image by reference names.
+pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
     let b = src.as_bytes();
     let mut nodes: Vec<Node<'_>> = Vec::new();
     // The brackets that are still open.
     let mut brackets: Vec<Bracket> = Vec::new();
-    let opens = |brackets: &mut Vec<Bracket>, node: usize| {
-        brackets.push(Bracket { node, deepest: 0 });
+    let opens = |brackets: &mut Vec<Bracket>, node: usize, from: usize| {
+        if let Some(last) = brackets.last_mut() {
+            last.holds = true;
+        }
+        brackets.push(Bracket {
+            node,
+            from,
+            holds: false,
+            deepest: 0,
+        });
     };
     // Something nested `level` deep has come, in the innermost open bracket.
     let deepen = |brackets: &mut Vec<Bracket>, level: u8| {
@@ -149,13 +164,13 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             }
             b'!' if b.get(pos + 1) == Some(&b'[') => {
                 flush(&mut nodes, &mut text);
-                opens(&mut brackets, nodes.len());
+                opens(&mut brackets, nodes.len(), pos + 2);
                 nodes.push(Node::Open(Opener::Image));
                 pos += 2;
             }
             b'[' => {
                 flush(&mut nodes, &mut text);
-                opens(&mut brackets, nodes.len());
+                opens(&mut brackets, nodes.len(), pos + 1);
                 nodes.push(Node::Open(Opener::Link));
                 pos += 1;
             }
@@ -182,7 +197,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     pos = after + len;
                 } else if !name.is_empty() && b.get(after) == Some(&b'[') {
                     flush(&mut nodes, &mut text);
-                    opens(&mut brackets, nodes.len());
+                    opens(&mut brackets, nodes.len(), after + 1);
                     nodes.push(Node::Open(Opener::Directive(name)));
                     pos = after + 1;
                 } else {
@@ -193,6 +208,8 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             b']' => {
                 let Some(Bracket {
                     node: open,
+                    from,
+                    holds,
                     deepest,
                 }) = brackets.pop()
                 else {
@@ -211,12 +228,15 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
                     None
                 } else {
                     match opener {
+                        // With no target after it, it can name a definition.
                         Opener::Link => {
-                            let found = destination(src, pos + 1);
+                            let found = destination(src, pos + 1)
+                                .or_else(|| reference_at(src, (from, pos), holds, named));
                             found.map(|(to, title, end)| (Closed::Link(to, title), end))
                         }
                         Opener::Image => {
-                            let found = destination(src, pos + 1);
+                            let found = destination(src, pos + 1)
+                                .or_else(|| reference_at(src, (from, pos), holds, named));
                             found.map(|(to, title, end)| (Closed::Image(to, title), end))
                         }
                         // Its attribute block is optional.
@@ -457,11 +477,53 @@ fn destination(src: &str, at: usize) -> Option<(String, String, usize)> {
     if b.get(at) != Some(&b'(') {
         return None;
     }
-    let mut out = String::new();
-    let mut i = skip_blank(b, at + 1);
-    // An escape or a character by name or number, or else the character
-    // at `i`: it is added to `out`, and `i` moves past it.
-    let one = |out: &mut String, i: &mut usize| match b[*i] {
+    let (target, i) = target_at(src, skip_blank(b, at + 1))?;
+    let after = skip_blank(b, i);
+    if b.get(after) == Some(&b')') {
+        return Some((target, String::new(), after + 1));
+    }
+    // Something stands between the target and the title.
+    if after == i {
+        return None;
+    }
+    let (title, i) = title_at(src, after)?;
+    let i = skip_blank(b, i);
+    (b.get(i) == Some(&b')')).then_some((target, title, i + 1))
+}
+
+/// The target and the title of the definition that a link or an image
+/// names, and where the text goes on after it. `text` is where the text
+/// between its brackets starts and ends. A label in brackets after it is
+/// the name, and `[]` or nothing says that the text is the name, which it
+/// cannot be if it `holds` a bracket.
+fn reference_at(
+    src: &str,
+    text: (usize, usize),
+    holds: bool,
+    named: &Definitions,
+) -> Option<(String, String, usize)> {
+    if named.is_empty() {
+        return None;
+    }
+    let after = text.1 + 1;
+    let (label, end) = if let Some(end) = label_at(src, after) {
+        (&src[after + 1..end - 1], end)
+    } else if holds {
+        return None;
+    } else if src[after..].starts_with("[]") {
+        (&src[text.0..text.1], after + 2)
+    } else {
+        (&src[text.0..text.1], after)
+    };
+    let (target, title) = named.get(label)?;
+    Some((target.clone(), title.clone(), end))
+}
+
+/// An escape or a character by name or number, or else the character at
+/// `i`: it is added to `out`, and `i` moves past it.
+fn one(src: &str, out: &mut String, i: &mut usize) {
+    let b = src.as_bytes();
+    match b[*i] {
         b'\\' if b.get(*i + 1).is_some_and(u8::is_ascii_punctuation) => {
             out.push(char::from(b[*i + 1]));
             *i += 2;
@@ -481,72 +543,72 @@ fn destination(src: &str, at: usize) -> Option<(String, String, usize)> {
             out.push(c);
             *i += c.len_utf8().max(1);
         }
-    };
+    }
+}
+
+/// The target of a link that starts at `at`, written as it is or between
+/// `<` and `>`: the target, and where it ends. Written as it is, it ends
+/// before a space, a line end or a parenthesis that closes none of its own.
+pub(crate) fn target_at(src: &str, at: usize) -> Option<(String, usize)> {
+    let b = src.as_bytes();
+    let mut out = String::new();
+    let mut i = at;
     if b.get(i) == Some(&b'<') {
         i += 1;
         loop {
             match *b.get(i)? {
-                b'>' => break,
+                b'>' => return Some((out, i + 1)),
                 b'<' | b'\n' => return None,
-                _ => one(&mut out, &mut i),
+                _ => one(src, &mut out, &mut i),
             }
         }
-        i += 1;
-    } else {
-        let mut parens = 0usize;
-        while i < b.len() {
-            match b[i] {
-                b')' if parens == 0 => break,
-                b')' => {
-                    parens -= 1;
-                    out.push(')');
-                    i += 1;
-                }
-                b'(' if parens == MAX_PARENS => return None,
-                b'(' => {
-                    parens += 1;
-                    out.push('(');
-                    i += 1;
-                }
-                c if c == b' ' || c.is_ascii_control() => break,
-                _ => one(&mut out, &mut i),
+    }
+    let mut parens = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b')' if parens == 0 => break,
+            b')' => {
+                parens -= 1;
+                out.push(')');
+                i += 1;
             }
-        }
-        if parens > 0 {
-            return None;
+            b'(' if parens == MAX_PARENS => return None,
+            b'(' => {
+                parens += 1;
+                out.push('(');
+                i += 1;
+            }
+            c if c == b' ' || c.is_ascii_control() => break,
+            _ => one(src, &mut out, &mut i),
         }
     }
-    let mut title = String::new();
-    let after = skip_blank(b, i);
-    if b.get(after) == Some(&b')') {
-        return Some((out, title, after + 1));
-    }
-    // The mark that closes the title. Something stands between the target
-    // and the title.
-    let close = match *b.get(after)? {
+    (parens == 0).then_some((out, i))
+}
+
+/// The title that starts at `at` with its mark, a quote or a parenthesis:
+/// the title, and where the text goes on after the mark that closes it.
+pub(crate) fn title_at(src: &str, at: usize) -> Option<(String, usize)> {
+    let b = src.as_bytes();
+    let close = match *b.get(at)? {
         b'(' => b')',
         quote @ (b'"' | b'\'') => quote,
         _ => return None,
     };
-    if after == i {
-        return None;
-    }
-    i = after + 1;
+    let mut title = String::new();
+    let mut i = at + 1;
     loop {
         match *b.get(i)? {
-            mark if mark == close => break,
+            mark if mark == close => return Some((title, i + 1)),
             b'(' if close == b')' => return None,
             // No line of a title is blank.
             b'\n' if b.get(skip_blank(b, i)) == Some(&b'\n') => return None,
-            _ => one(&mut title, &mut i),
+            _ => one(src, &mut title, &mut i),
         }
     }
-    let i = skip_blank(b, i + 1);
-    (b.get(i) == Some(&b')')).then_some((out, title, i + 1))
 }
 
 /// Where the spaces, the tabs and the one line end that start at `at` end.
-fn skip_blank(b: &[u8], at: usize) -> usize {
+pub(crate) fn skip_blank(b: &[u8], at: usize) -> usize {
     let blank = |at: usize| {
         at + b[at..]
             .iter()
@@ -721,6 +783,11 @@ fn plain_text(inlines: &[Inline]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads a text of a body that holds no definition.
+    fn parse_inlines(src: &str) -> Vec<Inline> {
+        super::parse_inlines(src, &Definitions::default())
+    }
     use Inline::*;
 
     fn t(s: &str) -> Inline {
@@ -1344,5 +1411,125 @@ mod tests {
         ] {
             parse_inlines(&src);
         }
+    }
+
+    /// Reads a text of a body that holds these definitions.
+    fn with(definitions: &str, src: &str) -> Vec<Inline> {
+        let mut named = Definitions::default();
+        assert_eq!(named.leading(definitions), definitions.len());
+        super::parse_inlines(src, &named)
+    }
+
+    #[test]
+    fn a_link_and_an_image_name_a_definition() {
+        let named = "[b]: to:b\n[Two  Words]: <to:two> 'a title'\n[a*]: to:star\n";
+        let b = |content: Vec<Inline>| link("to:b", content);
+        // With the name after the text, with `[]` after it, and alone.
+        assert_eq!(with(named, "[a][b]"), [b(vec![t("a")])]);
+        assert_eq!(with(named, "[b][]"), [b(vec![t("b")])]);
+        assert_eq!(with(named, "[b]"), [b(vec![t("b")])]);
+        assert_eq!(
+            with(named, "[*a* `c`][B]"),
+            [b(vec![Emph(vec![t("a")]), t(" "), Code("c".into())])]
+        );
+        assert_eq!(
+            with(named, "[x][two\n words]"),
+            [Link {
+                target: "to:two".into(),
+                title: "a title".into(),
+                content: vec![t("x")],
+            }]
+        );
+        assert_eq!(
+            with(named, "![a *picture*][b]!"),
+            [
+                Image {
+                    target: "to:b".into(),
+                    title: String::new(),
+                    alt: "a picture".into(),
+                },
+                t("!")
+            ]
+        );
+        // A target in parentheses comes first, and what is none is text.
+        assert_eq!(with(named, "[b](to:c)"), [link("to:c", vec![t("b")])]);
+        assert_eq!(
+            with(named, "[b](no target)"),
+            [b(vec![t("b")]), t("(no target)")]
+        );
+        // The text is the name only with no name after it.
+        assert_eq!(with(named, "[b][c]"), [t("[b][c]")]);
+        assert_eq!(with(named, "[c][d][b]"), [t("[c]"), b(vec![t("d")])]);
+        assert_eq!(
+            with(named, "[b] [b]"),
+            [b(vec![t("b")]), t(" "), b(vec![t("b")])]
+        );
+        assert_eq!(with(named, "[b][ ]"), [b(vec![t("b")]), t("[ ]")]);
+        assert_eq!(
+            with(named, "[b]\n[]"),
+            [b(vec![t("b")]), SoftBreak, t("[]")]
+        );
+        // A name holds no bracket, and a link holds no link.
+        assert_eq!(
+            with(named, "[a [b] c]"),
+            [t("[a "), b(vec![t("b")]), t(" c]")]
+        );
+        assert_eq!(with(named, "[a [c] d][b]"), [b(vec![t("a [c] d")])]);
+        assert_eq!(
+            with(named, "[a [b] c][b]"),
+            [t("[a "), b(vec![t("b")]), t(" c]"), b(vec![t("b")])]
+        );
+        // The brackets are read before the emphasis around them.
+        assert_eq!(
+            with(named, "*[a*]"),
+            [t("*"), link("to:star", vec![t("a*")])]
+        );
+        // A backslash, and a name that is written otherwise, name nothing.
+        assert_eq!(with(named, r"\[b]"), [t("[b]")]);
+        assert_eq!(with(named, r"[a\*]"), [t("[a*]")]);
+        assert_eq!(with(named, "[twowords]"), [t("[twowords]")]);
+        // The brackets of an inline directive name nothing.
+        assert_eq!(
+            with(named, ":b[b]"),
+            [Directive {
+                name: "b".into(),
+                attrs: Attrs::default(),
+                content: vec![t("b")],
+            }]
+        );
+        // With no definitions, all of it is text.
+        assert_eq!(parse_inlines("[a][b] [b][] [b]"), [t("[a][b] [b][] [b]")]);
+    }
+
+    #[test]
+    fn many_names_are_looked_up_once() {
+        let n = 50_000;
+        let started = std::time::Instant::now();
+        let long = "b".repeat(990);
+        for src in [
+            "[a]".repeat(n),
+            "[b]".repeat(n),
+            "[a][".repeat(n),
+            "[a][b".repeat(n),
+            "[b][a".repeat(n),
+            "[a][]".repeat(n),
+            "[b][a]".repeat(n),
+            "[b][c]".repeat(n),
+            "![a]".repeat(n),
+            "[a\n".repeat(n),
+            "][a".repeat(n),
+            format!("{}{}", "[".repeat(n), "]".repeat(n)),
+            format!("{}{}", "[a".repeat(n), "][a]".repeat(n)),
+            format!("[a][{long}").repeat(n / 100),
+            format!("[{long}][{long}]").repeat(n / 100),
+            format!("[{}]", "a ".repeat(n)),
+            format!("[a][{}]", "a ".repeat(n)),
+            "[a]: b\n".repeat(n),
+            "*[a*]".repeat(n),
+            "[*a][*a]".repeat(n),
+        ] {
+            with("[a]: b\n", &src);
+        }
+        assert!(started.elapsed().as_secs() < 5);
     }
 }
