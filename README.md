@@ -50,7 +50,7 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 
 - **Meta:** the front matter, between two `---` lines at the top, gives the meta entries. With no `title` there, the first heading of level 1 is the title.
 - **Images:** an image named by a path is embedded. An image at a URL is left as a link.
-- **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. A link to another file is left as its text.
+- **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. A link to another file is left as its text. An address that the text holds as it is, such as `https://example.org`, `www.example.org` or `me@example.org`, is written as a link, as GitHub Flavored Markdown reads it.
 - **Fonts:** the built-in style embeds the faces the text needs of Noto Serif and Noto Sans Mono, cut down to Latin text. A style sheet given as the third argument takes its place, and the font files it names with `url(<path>)` are embedded.
 - **What PMD has no syntax for:** HTML is not valid in a PMD file. It is kept as the text it is, with a backslash before each `<`, apart from comments, which are left out, and `<br>`, which is a line break. Task lists and math are kept as text too.
 

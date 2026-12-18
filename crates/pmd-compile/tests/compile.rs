@@ -171,6 +171,45 @@ fn struck_text_is_written_between_two_tildes() {
 }
 
 #[test]
+fn an_address_in_the_text_is_written_as_a_link_and_noted() {
+    // GitHub Flavored Markdown makes a link of an address that the text
+    // holds as it is, and CommonMark and PMD read it as text.
+    let markdown = "See https://a.example/b, www.a.example and me@a.example.\n\n| a |\n|---|\n| (http://a.example) |";
+    assert_eq!(
+        body(markdown),
+        "See <https://a.example/b>, [www.a.example](http://www.a.example) and <me@a.example>.\n\n| a |\n|---|\n| (<http://a.example>) |"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: the address `https://a.example/b` is written as a link",
+            "1: the address `www.a.example` is written as a link",
+            "1: the address `me@a.example` is written as a link",
+            "5: the address `http://a.example` is written as a link"
+        ]
+    );
+    // In emphasis and at the start of a line too. What is a link, code or
+    // an address between `<` and `>` already is left as it is.
+    let markdown = "*https://a.example* ~~me@a.example~~\nwww.a.example [https://b.example](https://c.example) `https://d.example` <https://e.example>";
+    assert_eq!(
+        body(markdown),
+        "*<https://a.example>* ~~<me@a.example>~~\n[www.a.example](http://www.a.example) [https://b.example](https://c.example) `https://d.example` <https://e.example>"
+    );
+    assert_eq!(notes(markdown).len(), 3);
+    // After a letter, a quote or a code span it is text, and so is one
+    // with no period in its host.
+    let markdown =
+        "xhttps://a.example \"https://a.example\" `a`https://a.example http://localhost:3000";
+    assert_eq!(body(markdown), markdown);
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    // Where the link could not be written, the address stays the text it
+    // is: emphasis that touches a word cannot start with `<`.
+    let markdown = "a*https://a.example*b";
+    assert_eq!(body(markdown), markdown);
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+}
+
+#[test]
 fn a_footnote_is_a_directive_that_its_reference_links_to() {
     let markdown =
         "Said[^1] and done[^a b].\n\n[^1]: By *whom*.\n\n    And when.\n\n[^a b]:\n    - a list";
