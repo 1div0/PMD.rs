@@ -218,6 +218,32 @@ fn a_definition_that_is_left_out_is_noted() {
 }
 
 #[test]
+fn a_table_row_that_is_filled_or_cut_is_noted() {
+    // A row is written with a cell for each column, as it is read.
+    let markdown = "| Item | Qty | Price |\n|:--|--:|--:|\n| Paper | 2 |\n| Ink | 1 | 9.00 | extra |\n| Pens | 3 | 4.50 |\n";
+    assert_eq!(
+        body(markdown),
+        "| Item | Qty | Price |\n|:--|--:|--:|\n| Paper | 2 |  |\n| Ink | 1 | 9.00 |\n| Pens | 3 | 4.50 |"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "3: a table row with fewer cells than the table has columns is filled with empty cells",
+            "4: a table row with more cells than the table has columns is cut: the cells that have no column are left out"
+        ]
+    );
+    // A pipe that is text makes a cell more: the note is where it is.
+    assert_eq!(
+        notes("Type | Use\n--- | ---\n`a | b` | either\n`a \\| b` | either\n"),
+        [
+            "3: a table row with more cells than the table has columns is cut: the cells that have no column are left out"
+        ]
+    );
+    // A delimiter row under a row of other cells makes no table.
+    assert_eq!(notes("| a | b |\n|---|\n| 1 |\n"), [] as [&str; 0]);
+}
+
+#[test]
 fn the_front_matter_is_the_meta_section() {
     let markdown = "---\ntitle: \"On: colons\"\nauthors: [Ada, 'Charles B.']\nkeywords:\n  - one\n  - two\ndate: 2026-12-12\nlang: en\nCustom_Key: yes\n---\n\n# Not the title\n";
     let file = compiled(markdown).text;

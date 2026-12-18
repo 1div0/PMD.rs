@@ -235,6 +235,27 @@ impl<'a> Reader<'a> {
         Some(self.starts.partition_point(|&start| start <= last))
     }
 
+    /// The note on a row of a table that is written with fewer cells than
+    /// the table has columns, or with more: it is read as GitHub Flavored
+    /// Markdown reads it, and written with a cell for each column. `row` is
+    /// where the row is in the source, and `last` where the last of the
+    /// cells is that were read from it. A cell that the row does not have is
+    /// read as nothing at the end of the row, and a cell that has no column
+    /// is not read: the row then has more than a pipe after the last one
+    /// that is.
+    fn uneven(&self, row: &Range<usize>, last: &Range<usize>) -> Option<&'static str> {
+        if last.start >= row.end {
+            return Some(
+                "a table row with fewer cells than the table has columns is filled with empty cells",
+            );
+        }
+        let rest = self.source[last.end..row.end].trim();
+        let rest = rest.strip_prefix('|').unwrap_or(rest);
+        (!rest.trim().is_empty()).then_some(
+            "a table row with more cells than the table has columns is cut: the cells that have no column are left out",
+        )
+    }
+
     /// The blocks up to the end of what holds them.
     fn blocks(&mut self) -> Vec<Block> {
         let mut out = Vec::new();
@@ -366,9 +387,12 @@ impl<'a> Reader<'a> {
                         Some(Event::Start(Tag::TableRow)) => false,
                         _ => break,
                     };
+                    let row = self.events[self.at].1.clone();
                     self.at += 1;
                     let mut cells = Vec::new();
+                    let mut last = None;
                     while matches!(self.peek(), Some(Event::Start(Tag::TableCell))) {
+                        last = Some(self.events[self.at].1.clone());
                         self.at += 1;
                         cells.push(Cell {
                             content: self.inlines(),
@@ -378,6 +402,9 @@ impl<'a> Reader<'a> {
                         self.end();
                     }
                     self.end();
+                    if let Some(text) = last.and_then(|last| self.uneven(&row, &last)) {
+                        self.note(line, text);
+                    }
                     let row = TableRow {
                         line,
                         attrs: Attrs::default(),
@@ -822,6 +849,103 @@ mod tests {
             read_both > 29_000 && unused > 8_000 && again > 1_000,
             "{read_both} bodies read, {unused} with a definition that nothing names, {again} \
              with a second definition of a name"
+        );
+    }
+
+    /// What a line of Markdown with tables is: rows of one to four cells,
+    /// rows that can be delimiter rows, and lines that end a table.
+    const ROWS: [&str; 20] = [
+        "| a |",
+        "| a | b |",
+        "| 1 | 2 | 3 |",
+        "| x | y | z | w |",
+        "| *a* | `b` |",
+        "| a \\| b | c |",
+        "| `a \\| b` | [x](x:y) |",
+        "| |",
+        "| a | |",
+        "| a | b ||",
+        "|| b |",
+        "|---|",
+        "|---|---|",
+        "|:--|--:|",
+        "| :-: | - | --- |",
+        "|-|-|-|-|",
+        "",
+        "",
+        "# heading",
+        "***",
+    ];
+
+    /// A header row and a delimiter row of as many cells, which start a
+    /// table.
+    const HEADS: [(&str, &str); 4] = [
+        ("| a |", "|---|"),
+        ("| a | b |", "|---|:-:|"),
+        ("| a | b | c |", "|:--|--:|---|"),
+        ("|a|b|c|d|", "|-|-|-|-|"),
+    ];
+
+    /// What every line of it starts with: the start of the first line, and
+    /// of the lines after it.
+    const BEFORE: [(&str, &str); 6] = [
+        ("", ""),
+        ("", ""),
+        ("", ""),
+        ("> ", "> "),
+        ("- ", "  "),
+        ("  ", "  "),
+    ];
+
+    /// The notes on the rows of a table that are filled or cut are on the
+    /// rows that a reader of PMD reports in the same text, and on no other:
+    /// the lines and the kinds of the notes on made-up Markdown are those of
+    /// its errors.
+    #[test]
+    fn a_table_row_that_is_filled_or_cut_has_a_note() {
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut filled, mut cut) = (0, 0);
+        for _ in 0..30_000 {
+            let (first, after) = BEFORE[dice.roll(BEFORE.len())];
+            let mut body = String::new();
+            let mut push = |text: &str| {
+                body.push_str(if body.is_empty() { first } else { after });
+                body.push_str(text);
+                body.push('\n');
+            };
+            for _ in 0..2 + dice.roll(8) {
+                if dice.roll(4) == 0 {
+                    let (header, delimiter) = HEADS[dice.roll(HEADS.len())];
+                    push(header);
+                    push(delimiter);
+                } else {
+                    push(ROWS[dice.roll(ROWS.len())]);
+                }
+            }
+            let file = format!("%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n{body}\n%PMD:end\n");
+            let document = pmd_parser::parse(&file).unwrap();
+            // The body starts on the fifth line of the file. A row with too
+            // many cells is told how a pipe is written that is text.
+            let errors: Vec<(usize, bool)> = pmd_parser::check(&document)
+                .iter()
+                .filter(|error| error.code == "bad-table")
+                .map(|error| (error.line - 4, error.message.contains("pipe")))
+                .collect();
+            let notes: Vec<(usize, bool)> = read(&body)
+                .notes
+                .iter()
+                .filter(|note| note.text.contains("table row"))
+                .map(|note| (note.line, note.text.contains("cut")))
+                .collect();
+            filled += usize::from(errors.iter().any(|(_, cut)| !cut));
+            cut += usize::from(errors.iter().any(|(_, cut)| *cut));
+            assert_eq!(notes, errors, "{body:?}");
+        }
+        // Enough of the texts have a row of each kind for this to say
+        // something.
+        assert!(
+            filled > 8_000 && cut > 8_000,
+            "{filled} with a row that is filled, {cut} with one that is cut"
         );
     }
 }
