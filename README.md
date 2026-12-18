@@ -18,7 +18,7 @@ The reference implementation of [Portable Markdown](https://github.com/portable-
 The specification and the sample documents are in the `spec` directory, which is the [`spec`](https://github.com/portable-markdown/spec) repository as a submodule. The tests read the samples from there, so clone with it:
 
 ```
-git clone --recurse-submodules git@github.com:portable-markdown/pmd-rs.git
+git clone --recurse-submodules https://github.com/portable-markdown/pmd-rs.git
 ```
 
 In a clone without it, run `git submodule update --init`.
