@@ -353,7 +353,14 @@ pub struct TableRow {
     pub line: usize,
     /// The attribute block after the row's last pipe.
     pub attrs: Attrs,
+    /// One cell for each column of the table, whatever the row is written
+    /// with.
     pub cells: Vec<Cell>,
+    /// The number of cells the row is written with, if that is not the
+    /// number of columns: `cells` then has empty cells where the row has
+    /// none, or is without the cells the row has too many. A document that
+    /// has such a row is not valid.
+    pub written: Option<usize>,
 }
 
 /// One cell of a table row.

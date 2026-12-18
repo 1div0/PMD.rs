@@ -71,8 +71,8 @@ fn reading(text: &str, blocks: &[Block]) -> Result<(), Option<pmd_parser::Error>
 }
 
 /// The blocks without what the text does not say: the line of each block,
-/// whether a cell is written as the text it holds, and whether a code block
-/// has its closing line.
+/// whether a cell is written as the text it holds, whether a code block has
+/// its closing line, and how many cells a row is written with.
 pub fn bare(blocks: &[Block]) -> Vec<Block> {
     fn row(row: &TableRow) -> TableRow {
         let cell = |cell: &Cell| Cell {
@@ -83,6 +83,7 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
             line: 0,
             attrs: row.attrs.clone(),
             cells: row.cells.iter().map(cell).collect(),
+            written: None,
         }
     }
     let kind = |kind: &BlockKind| match kind {

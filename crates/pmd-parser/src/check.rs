@@ -238,8 +238,22 @@ impl<'d> Checker<'d, '_> {
                     self.blocks(children)
                 }
                 BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
-                BlockKind::Table { head, rows, .. } => {
+                BlockKind::Table { align, head, rows } => {
                     for row in head.iter().chain(rows) {
+                        // Section 4: a row has a cell for each column.
+                        if let Some(written) = row.written {
+                            let columns = align.len();
+                            let s = |count: usize| if count == 1 { "" } else { "s" };
+                            let mut message = format!(
+                                "row has {written} cell{} but the table has {columns} column{}",
+                                s(written),
+                                s(columns)
+                            );
+                            if written > columns {
+                                message.push_str(": a pipe that is text is written `\\|`");
+                            }
+                            self.errors.push(Error::new(row.line, "bad-table", message));
+                        }
                         self.attrs(&row.attrs, row.line);
                         for cell in &row.cells {
                             self.inlines(&cell.content, row.line);
@@ -817,6 +831,36 @@ mod tests {
             message("[a]\n\n[a]: to:a\n[a]: to:b"),
             "`[a]` is defined on line 6 already, and that is the one that counts"
         );
+    }
+
+    #[test]
+    fn a_table_row_has_a_cell_for_each_column() {
+        let body = "| a | b |\n|---|---|\n| 1 |\n| 1 | 2 |\n| 1 | 2 | 3 |\n\n> | a |\n> |---|\n> | 1 | 2 |";
+        assert_eq!(
+            codes(body, ""),
+            [("bad-table", 6), ("bad-table", 8), ("bad-table", 12)]
+        );
+        let comments = "%PMD:comments\n::: comment {by=A}\n| a |\n|---|\n| 1 | 2 |\n:::\n";
+        assert_eq!(codes("text", comments), [("bad-table", 9)]);
+        // In a `table` directive too, where the row has the cells that are
+        // read: no other error follows from those it is written with.
+        let table = "::: table\n:: column {type=number}\n| a |\n|---|\n| 1 | x |\n:::";
+        assert_eq!(codes(table, ""), [("bad-table", 8)]);
+        let message = |body: &str| {
+            let src = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n{body}\n%PMD:end\n");
+            check(&parse(&src).unwrap())[0].message.clone()
+        };
+        assert_eq!(
+            message("| a | b |\n|---|---|\n| 1 |"),
+            "row has 1 cell but the table has 2 columns"
+        );
+        assert_eq!(
+            message("| a |\n|---|\n| b | c |"),
+            "row has 2 cells but the table has 1 column: a pipe that is text is written `\\|`"
+        );
+        // A delimiter row under a row with other cells makes no table, and
+        // the lines are text: nothing is reported.
+        assert_eq!(codes("| a | b |\n|---|\n| 1 |", ""), []);
     }
 
     #[test]

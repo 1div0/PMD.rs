@@ -382,6 +382,7 @@ impl<'a> Reader<'a> {
                         line,
                         attrs: Attrs::default(),
                         cells,
+                        written: None,
                     };
                     if header {
                         head.push(row);

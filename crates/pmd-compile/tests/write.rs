@@ -120,6 +120,7 @@ fn white_space_that_would_be_lost_is_written_by_its_number() {
     let row = TableRow {
         line: 0,
         attrs: Attrs::default(),
+        written: None,
         cells: vec![Cell {
             content: vec![text(" a ")],
             plain: false,
@@ -326,6 +327,7 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
     let row = |cells: Vec<Cell>, attrs: Attrs| TableRow {
         line: 0,
         attrs,
+        written: None,
         cells,
     };
     let named = Attrs {
@@ -752,6 +754,7 @@ impl Dice {
                 let row = |dice: &mut Dice| TableRow {
                     line: 0,
                     attrs: Attrs::default(),
+                    written: None,
                     cells: (0..columns)
                         .map(|_| Cell {
                             content: dice.inlines(2),
@@ -878,6 +881,7 @@ fn a_title_is_written_between_double_quotes_on_one_line() {
     let row = TableRow {
         line: 0,
         attrs: Attrs::default(),
+        written: None,
         cells: vec![cell(vec![link("x:b", r"c | d \| e")])],
     };
     let table = BlockKind::Table {
@@ -999,6 +1003,7 @@ fn what_the_text_cannot_say_is_refused_with_its_cause() {
         let row = TableRow {
             line: 7,
             attrs: Attrs::default(),
+            written: None,
             cells: vec![cell(vec![Inline::Code(code.to_string())])],
         };
         Block {

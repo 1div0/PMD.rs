@@ -9,7 +9,7 @@ use std::{env, fs};
 
 use pmd_compile::write;
 use pmd_parser::{Align, Block, BlockKind, Inline, check, parse};
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/commonmark")
@@ -72,6 +72,16 @@ fn flush(out: &mut String, text: &mut String) {
 /// alternative text of an image is the text of what the image holds, which is
 /// what a tree of PMD has for it.
 fn commonmark(markdown: &str) -> String {
+    reader(markdown, Options::empty())
+}
+
+/// The same of a reader of CommonMark with the tables of GitHub Flavored
+/// Markdown.
+fn with_tables(markdown: &str) -> String {
+    reader(markdown, Options::ENABLE_TABLES)
+}
+
+fn reader(markdown: &str, options: Options) -> String {
     let mut out = String::new();
     let mut text = String::new();
     // How deep in an image the events are: 1 straight in it, 0 outside.
@@ -84,7 +94,7 @@ fn commonmark(markdown: &str) -> String {
     // the spaces before its first line, which it gives as text.
     let mut html = String::new();
     let mut in_html = false;
-    for event in Parser::new_ext(markdown, Options::empty()) {
+    for event in Parser::new_ext(markdown, options) {
         let inline = matches!(
             &event,
             Event::Text(_)
@@ -106,6 +116,7 @@ fn commonmark(markdown: &str) -> String {
                         | Tag::HtmlBlock
                         | Tag::List(_)
                         | Tag::Item
+                        | Tag::Table(_)
                 )
         );
         if let Some((true, paragraph)) = open.last_mut() {
@@ -158,6 +169,21 @@ fn commonmark(markdown: &str) -> String {
                     Tag::List(Some(start)) => write!(out, "ol{start}[ ").unwrap(),
                     Tag::List(None) => out.push_str("ul[ "),
                     Tag::Item => out.push_str("item[ "),
+                    Tag::Table(align) => {
+                        let align: Vec<&str> = align
+                            .iter()
+                            .map(|align| match align {
+                                Alignment::None => "none",
+                                Alignment::Left => "left",
+                                Alignment::Center => "center",
+                                Alignment::Right => "right",
+                            })
+                            .collect();
+                        write!(out, "table({})[ ", align.join(",")).unwrap();
+                    }
+                    Tag::TableHead => out.push_str("head[ "),
+                    Tag::TableRow => out.push_str("row[ "),
+                    Tag::TableCell => out.push_str("cell[ "),
                     Tag::Emphasis => out.push_str("em[ "),
                     Tag::Strong => out.push_str("strong[ "),
                     // The reader gives an e-mail address as it is written, and
@@ -704,6 +730,142 @@ fn a_code_block_with_no_closing_line_is_read_as_commonmark_reads_it() {
     );
 }
 
+/// What a line of a body with tables is: rows of one to four cells, one of
+/// them with no pipe at its end, rows that can be delimiter rows, and lines
+/// that end a table.
+const ROWS: [&str; 29] = [
+    "| a |",
+    "| b |",
+    "| a",
+    "| a | b |",
+    "| c | d |",
+    "| 1 | 2 | 3 |",
+    "| x | y | z | w |",
+    "| *a* | `b` |",
+    "| a \\| b | c |",
+    "| `a \\| b` |",
+    "| [a](x:y) | | c |",
+    "| |",
+    "| a | |",
+    "|a|b|",
+    "|---|",
+    "|---|",
+    "|---|---|",
+    "|---|---|",
+    "|:--|--:|",
+    "| :-: | - | --- |",
+    "|-|-|-|-|",
+    "| --- | --- |",
+    "|--|--|--|",
+    "",
+    "",
+    "",
+    "# heading",
+    "---",
+    "***",
+];
+
+/// A header row and a delimiter row of as many cells, which start a table.
+const HEADS: [(&str, &str); 6] = [
+    ("| a |", "|---|"),
+    ("| a | b |", "|---|:-:|"),
+    ("| a | b |", "| --- | --- |"),
+    ("| a | b | c |", "|:--|--:|---|"),
+    ("| *a* | b | `c` |", "|-|-|-|"),
+    ("|a|b|c|d|", "|-|-|-|-|"),
+];
+
+/// What every line of such a body starts with, most often nothing: the
+/// start of its first line, and of the lines after it.
+const BEFORE: [(&str, &str); 8] = [
+    ("", ""),
+    ("", ""),
+    ("", ""),
+    ("", ""),
+    ("> ", "> "),
+    ("- ", "  "),
+    ("1. ", "   "),
+    ("  ", "  "),
+];
+
+/// A body of a few such lines, with the two rows that start a table among
+/// them, all in the body, in one quote or in one list item.
+fn of_rows(dice: &mut Dice) -> String {
+    let (first, after) = BEFORE[dice.roll(BEFORE.len())];
+    let mut body = String::new();
+    let mut push = |text: &str| {
+        body.push_str(if body.is_empty() { first } else { after });
+        body.push_str(text);
+        body.push('\n');
+    };
+    for _ in 0..2 + dice.roll(8) {
+        if dice.roll(4) == 0 {
+            let (header, delimiter) = HEADS[dice.roll(HEADS.len())];
+            push(header);
+            push(delimiter);
+        } else {
+            push(ROWS[dice.roll(ROWS.len())]);
+        }
+    }
+    body
+}
+
+/// A table is read as GitHub Flavored Markdown reads it, where its rows
+/// start and end with a pipe: a row that is written with fewer cells than
+/// the table has columns has empty cells after them, one with more is
+/// without those that have no column, and a delimiter row under a row with
+/// another number of cells makes no table. Every made-up body of such rows
+/// is read as a reader of that Markdown reads it, and a body with a row of
+/// another number of cells is read and not valid. Two kinds of body are left
+/// out. One has two or more header rows, which that Markdown does not have
+/// and reads as a paragraph and one header row. The other has a row of a
+/// table with no pipe at its end, which is a row there and an error here.
+#[test]
+fn a_table_row_is_read_as_github_flavored_markdown_reads_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut read, mut tables, mut uneven, mut text) = (0, 0, 0, 0);
+    let (mut heads, mut ends) = (0, 0);
+    for _ in 0..60_000 {
+        let body = of_rows(&mut dice);
+        let whole = file(&body);
+        let document = match parse(&whole) {
+            Ok(document) => document,
+            Err(error) => {
+                assert!(
+                    error.message.contains("ends with `|`"),
+                    "{error:?} {body:?}"
+                );
+                ends += 1;
+                continue;
+            }
+        };
+        let ours = outline(&document.body);
+        if ours.matches("head[").count() != ours.matches("table(").count() {
+            heads += 1;
+            continue;
+        }
+        read += 1;
+        tables += usize::from(ours.contains("table("));
+        // A line of dashes between pipes that is text: no table came of it.
+        text += usize::from(ours.contains("t\"|-") || ours.contains("\\n|-"));
+        let problems = check(&document);
+        assert!(
+            problems.iter().all(|problem| problem.code == "bad-table"),
+            "{problems:?} {body:?}"
+        );
+        uneven += usize::from(!problems.is_empty());
+        assert_eq!(ours, with_tables(&body), "{body:?}");
+    }
+    // Enough of the bodies have a table, a row of another number of cells
+    // and a delimiter row that makes no table, for this to say something.
+    assert!(
+        read > 48_000 && tables > 36_000 && uneven > 25_000 && text > 15_000,
+        "{read} bodies read, {tables} with a table, {uneven} with a row of another number of \
+         cells, {text} with a delimiter row that is text, {heads} left out for their header \
+         rows and {ends} for a row with no pipe at its end"
+    );
+}
+
 /// What a line of a body with HTML is made of. The first eight can go on
 /// to a later line where they are in a paragraph.
 const TAGS: [&str; 41] = [
@@ -939,6 +1101,7 @@ fn every_body_that_is_read_is_written_back() {
     bodies.extend((0..10000).map(|_| of_tags(&mut dice)));
     bodies.extend((0..10000).map(|_| of_names(&mut dice)));
     bodies.extend((0..10000).map(|_| of_fences(&mut dice)));
+    bodies.extend((0..10000).map(|_| of_rows(&mut dice)));
     fn starts_with_a_tag(blocks: &[Block]) -> bool {
         blocks.iter().any(|block| match &block.kind {
             BlockKind::Paragraph(content) => matches!(
@@ -976,7 +1139,7 @@ fn every_body_that_is_read_is_written_back() {
     }
     // Enough of the bodies are read for this to say something.
     assert!(
-        read > 58000 && tags < 20,
+        read > 68000 && tags < 20,
         "{read} bodies read, {tags} not written for a tag that starts a paragraph"
     );
 }
@@ -1073,6 +1236,9 @@ fn no_line_changes_a_block_that_is_complete() {
     for _ in 0..2000 {
         bodies.push(lines_of(of_fences(&mut dice).trim_end_matches('\n')));
     }
+    for _ in 0..2000 {
+        bodies.push(lines_of(of_rows(&mut dice).trim_end_matches('\n')));
+    }
 
     let (mut read, mut cuts) = (0, 0);
     // Of the cuts with a definition still to come: how many there are, and
@@ -1120,7 +1286,7 @@ fn no_line_changes_a_block_that_is_complete() {
     }
     // Enough bodies are read, and cut at enough places, for this to say something.
     assert!(
-        read > 3500 && cuts > 20000 && again > 100,
+        read > 5500 && cuts > 30000 && again > 100,
         "{read} bodies read, cut at {cuts} places, {waiting} of them with a definition \
          still to come, and at {again} of those a complete block is read again"
     );
