@@ -111,6 +111,30 @@ impl<'a> Reader<'a> {
         text
     }
 
+    /// The last line of the code block that is being read, between lines of
+    /// backticks or tildes, if it has no closing line: it ends where what
+    /// holds it ends. `range` is where the block is in the source. A closing
+    /// line is what the block has after its text, or after its first line
+    /// where it has no text.
+    fn left_open(&self, range: &Range<usize>) -> Option<usize> {
+        let texts = self.events[self.at..]
+            .iter()
+            .take_while(|(event, _)| !matches!(event, Event::End(_)))
+            .filter(|(event, _)| matches!(event, Event::Text(_)));
+        let block = &self.source[range.clone()];
+        let first = block.find('\n').map_or(block.len(), |at| at + 1);
+        let text_end = texts
+            .map(|(_, text)| text.end)
+            .max()
+            .unwrap_or(range.start + first)
+            .clamp(range.start, range.end);
+        if self.source[text_end..range.end].contains(['`', '~']) {
+            return None;
+        }
+        let last = range.end.saturating_sub(1).max(range.start);
+        Some(self.starts.partition_point(|&start| start <= last))
+    }
+
     /// The blocks up to the end of what holds them.
     fn blocks(&mut self) -> Vec<Block> {
         let mut out = Vec::new();
@@ -178,7 +202,15 @@ impl<'a> Reader<'a> {
             }
             Tag::CodeBlock(kind) => {
                 let info = match kind {
-                    CodeBlockKind::Fenced(info) => info.to_string(),
+                    CodeBlockKind::Fenced(info) => {
+                        if let Some(last) = self.left_open(&range) {
+                            let text = format!(
+                                "a code block with no closing line is closed after line {last}"
+                            );
+                            self.note(line, text);
+                        }
+                        info.to_string()
+                    }
                     CodeBlockKind::Indented => String::new(),
                 };
                 let text = self.raw();
@@ -494,4 +526,89 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+
+    /// Numbers to pick from, one after another, the same on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+    }
+
+    /// What a line starts with: the marks of quotes and of list items, and
+    /// spaces.
+    const HOLDS: [&str; 12] = [
+        "", "", "", "", "> ", ">", "- ", "1. ", "  ", "   ", "    ", "> > ",
+    ];
+
+    /// What follows the start of a line: lines that open a code block, or
+    /// close one, or do neither.
+    const FENCES: [&str; 14] = [
+        "```",
+        "```",
+        "````",
+        "~~~",
+        "~~~~~",
+        "``` rust",
+        "~~~ a `b`",
+        "~~~ ~~",
+        "``` ",
+        "text",
+        "code",
+        "",
+        "",
+        "# heading",
+    ];
+
+    /// The note on a code block with no closing line is on the blocks that a
+    /// reader of PMD finds open in the same text, and on no other: the lines
+    /// of the notes on made-up Markdown are the lines of its errors.
+    #[test]
+    fn a_code_block_with_no_closing_line_has_a_note() {
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut read_both, mut open) = (0, 0);
+        for _ in 0..20_000 {
+            let mut body = String::new();
+            for _ in 0..1 + dice.roll(8) {
+                for _ in 0..dice.roll(3) {
+                    body.push_str(HOLDS[dice.roll(HOLDS.len())]);
+                }
+                body.push_str(FENCES[dice.roll(FENCES.len())]);
+                body.push('\n');
+            }
+            let file = format!("%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n{body}\n%PMD:end\n");
+            let Ok(document) = pmd_parser::parse(&file) else {
+                continue;
+            };
+            read_both += 1;
+            // The body starts on the fifth line of the file.
+            let errors: Vec<usize> = pmd_parser::check(&document)
+                .iter()
+                .filter(|error| error.code == "unclosed-fence")
+                .map(|error| error.line - 4)
+                .collect();
+            let notes: Vec<usize> = read(&body)
+                .notes
+                .iter()
+                .filter(|note| note.text.contains("no closing line"))
+                .map(|note| note.line)
+                .collect();
+            open += usize::from(!errors.is_empty());
+            assert_eq!(notes, errors, "{body:?}");
+        }
+        // Enough of the bodies have a block left open for this to say something.
+        assert!(
+            read_both > 19_000 && open > 10_000,
+            "{read_both} bodies read, {open} with a code block left open"
+        );
+    }
 }

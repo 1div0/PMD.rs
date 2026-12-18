@@ -178,6 +178,22 @@ fn html_is_text_but_for_comments_and_line_breaks() {
 }
 
 #[test]
+fn a_code_block_with_no_closing_line_is_closed_and_noted() {
+    let markdown = "> ```\n> a\n\nb\n\n```\nc\n```\n\n~~~~ sh\nd\n~~~\n\n";
+    assert_eq!(
+        body(markdown),
+        "> ```\n> a\n> ```\n\nb\n\n```\nc\n```\n\n```sh\nd\n~~~\n\n```"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: a code block with no closing line is closed after line 2",
+            "10: a code block with no closing line is closed after line 13"
+        ]
+    );
+}
+
+#[test]
 fn the_front_matter_is_the_meta_section() {
     let markdown = "---\ntitle: \"On: colons\"\nauthors: [Ada, 'Charles B.']\nkeywords:\n  - one\n  - two\ndate: 2026-12-12\nlang: en\nCustom_Key: yes\n---\n\n# Not the title\n";
     let file = compiled(markdown).text;
