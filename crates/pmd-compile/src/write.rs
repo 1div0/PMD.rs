@@ -71,7 +71,8 @@ fn reading(text: &str, blocks: &[Block]) -> Result<(), Option<pmd_parser::Error>
 }
 
 /// The blocks without what the text does not say: the line of each block,
-/// and whether a cell is written as the text it holds.
+/// whether a cell is written as the text it holds, and whether a code block
+/// has its closing line.
 pub fn bare(blocks: &[Block]) -> Vec<Block> {
     fn row(row: &TableRow) -> TableRow {
         let cell = |cell: &Cell| Cell {
@@ -103,6 +104,11 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
             name: name.clone(),
             attrs: attrs.clone(),
             children: bare(children),
+        },
+        BlockKind::Code { info, text, .. } => BlockKind::Code {
+            info: info.clone(),
+            text: text.clone(),
+            open: false,
         },
         other => other.clone(),
     };
@@ -409,7 +415,7 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
             }
             lines.extend(guarded_lines(&text, &held));
         }
-        BlockKind::Code { info, text } => {
+        BlockKind::Code { info, text, .. } => {
             // Backticks, or tildes where the info string holds a backtick,
             // which it cannot after backticks.
             let (mark, gap) = match info.contains('`') {

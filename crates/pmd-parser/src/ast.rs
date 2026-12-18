@@ -294,6 +294,10 @@ pub enum BlockKind {
     Code {
         info: String,
         text: String,
+        /// Whether it starts with a line of backticks or tildes and no line
+        /// closes it, so that it ends with what holds it. A document that
+        /// has one is not valid.
+        open: bool,
     },
     Quote(Vec<Block>),
     /// `start` is the first number of an ordered list, and `None` for a bulleted one.

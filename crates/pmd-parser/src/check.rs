@@ -246,6 +246,12 @@ impl<'d> Checker<'d, '_> {
                     }
                 }
                 BlockKind::Html(_) => self.html(block.line),
+                // Section 4: a code block has its closing line.
+                BlockKind::Code { open: true, .. } => {
+                    let message = "code block is never closed";
+                    self.errors
+                        .push(Error::new(block.line, "unclosed-fence", message));
+                }
                 BlockKind::Code { .. } | BlockKind::Rule => {}
             }
         }
@@ -741,6 +747,19 @@ mod tests {
         );
         let comments = "%PMD:comments\n::: comment {by=A}\n<b>\n:::\n";
         assert_eq!(codes("a", comments), [("raw-html", 7)]);
+    }
+
+    #[test]
+    fn a_code_block_with_no_closing_line_is_reported_where_it_starts() {
+        let body = "```\na\n```\n\n    b\n\n> ~~~ c\n> d\n\n- ```\n\ne\n\n````\nf\n```";
+        assert_eq!(
+            codes(body, ""),
+            [
+                ("unclosed-fence", 10),
+                ("unclosed-fence", 13),
+                ("unclosed-fence", 17)
+            ]
+        );
     }
 
     #[test]

@@ -615,9 +615,8 @@ mod tests {
 
     #[test]
     fn body_lines_are_numbered_from_the_file() {
-        let src =
-            "%PMD-0.1\n%PMD:meta\ntitle: T\nlang: en\n%PMD:body\n\n# H\n\n```\nopen\n%PMD:end\n";
-        assert_eq!(code_of(src), ("unclosed-fence", 9));
+        let src = "%PMD-0.1\n%PMD:meta\ntitle: T\nlang: en\n%PMD:body\n\n# H\n\n::: note\nopen\n%PMD:end\n";
+        assert_eq!(code_of(src), ("unclosed-directive", 9));
     }
 
     #[test]

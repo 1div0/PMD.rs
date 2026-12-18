@@ -189,6 +189,7 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
     let code = |text: &str| BlockKind::Code {
         info: "md".to_string(),
         text: text.to_string(),
+        open: false,
     };
     assert_eq!(
         body(&[block(code("a\n```\nb"))]).unwrap(),
@@ -211,6 +212,7 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
         let kind = BlockKind::Code {
             info: info.to_string(),
             text: text.to_string(),
+            open: false,
         };
         body(&[block(kind)]).unwrap()
     };
@@ -221,6 +223,13 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
     assert_eq!(told("~`", ""), "~~~ ~`\n~~~");
     // A space at an end of the info string would be trimmed.
     assert_eq!(told(" a b\t", "c"), "```&#32;a b&#9;\nc\n```");
+    // One that was read with no closing line is written with it.
+    let open = BlockKind::Code {
+        info: String::new(),
+        text: "a".to_string(),
+        open: true,
+    };
+    assert_eq!(body(&[block(open)]).unwrap(), "```\na\n```");
 }
 
 #[test]
@@ -229,6 +238,7 @@ fn a_code_block_shows_a_section_marker_after_a_backslash() {
         block(BlockKind::Code {
             info: String::new(),
             text: text.to_string(),
+            open: false,
         })
     };
     assert_eq!(
@@ -735,6 +745,7 @@ impl Dice {
                     .map(|_| self.text())
                     .collect::<Vec<_>>()
                     .join("\n"),
+                open: false,
             },
             4 => {
                 let columns = 1 + self.roll(3);

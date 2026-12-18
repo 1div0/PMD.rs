@@ -183,7 +183,11 @@ impl<'a> Reader<'a> {
                 };
                 let text = self.raw();
                 let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
-                BlockKind::Code { info, text }
+                BlockKind::Code {
+                    info,
+                    text,
+                    open: false,
+                }
             }
             Tag::HtmlBlock => {
                 let raw = self.raw();

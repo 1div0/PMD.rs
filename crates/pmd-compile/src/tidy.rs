@@ -52,10 +52,14 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                 }
                 BlockKind::Paragraph(content)
             }
-            BlockKind::Code { info, text } => {
+            BlockKind::Code { info, text, .. } => {
                 let info = info.replace(['\n', '\r'], " ").trim().to_string();
                 let text = text.replace('\r', "");
-                BlockKind::Code { info, text }
+                BlockKind::Code {
+                    info,
+                    text,
+                    open: false,
+                }
             }
             BlockKind::Html(text) => {
                 let mut content = Vec::new();

@@ -1,6 +1,6 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
-# Written by the test `commonmark`. Of 652: read the same 646, read as something else 0,
-# refused for their syntax 6. Of those that are read, 186 are not valid, for the
+# Written by the test `commonmark`. Of 652: read the same 652, read as something else 0,
+# refused for their syntax 0. Of those that are read, 192 are not valid, for the
 # rule that follows the word.
 1 same
 2 same
@@ -127,9 +127,9 @@
 123 same
 124 same
 125 same
-126 refused unclosed-fence
-127 refused unclosed-fence
-128 refused unclosed-fence
+126 same unclosed-fence
+127 same unclosed-fence
+128 same unclosed-fence
 129 same
 130 same
 131 same
@@ -138,9 +138,9 @@
 134 same
 135 same
 136 same
-137 refused unclosed-fence
+137 same unclosed-fence
 138 same
-139 refused unclosed-fence
+139 same unclosed-fence
 140 same
 141 same
 142 same
@@ -238,7 +238,7 @@
 234 same
 235 same
 236 same
-237 refused unclosed-fence
+237 same unclosed-fence
 238 same
 239 same
 240 same

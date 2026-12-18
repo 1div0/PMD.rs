@@ -221,7 +221,7 @@ fn outline(blocks: &[Block]) -> String {
                 write!(out, "h{level}[ {}] ", inlines(content)).unwrap();
             }
             BlockKind::Paragraph(content) => write!(out, "p[ {}] ", inlines(content)).unwrap(),
-            BlockKind::Code { info, text } => {
+            BlockKind::Code { info, text, .. } => {
                 write!(out, "code({})[ ", quoted(info)).unwrap();
                 if !text.is_empty() {
                     write!(out, "t{} ", quoted(&format!("{text}\n"))).unwrap();
@@ -618,6 +618,92 @@ fn indented_lines_are_read_as_commonmark_reads_them() {
     );
 }
 
+/// What a line starts with, for bodies of code blocks: the marks of quotes
+/// and of list items, and spaces.
+const HOLDS: [&str; 12] = [
+    "", "", "", "", "> ", ">", "- ", "1. ", "  ", "   ", "    ", "> > ",
+];
+
+/// What follows the start of such a line: lines that open a code block, or
+/// close one, or do neither.
+const FENCES: [&str; 16] = [
+    "```",
+    "```",
+    "````",
+    "~~~",
+    "~~~~~",
+    "``` rust",
+    "~~~ a `b`",
+    "~~~ ~~",
+    "``` ",
+    "text",
+    "code",
+    "more",
+    "",
+    "",
+    "# heading",
+    "---",
+];
+
+/// A body of a few lines, each a few starts and one of the fences.
+fn of_fences(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for _ in 0..1 + dice.roll(8) {
+        for _ in 0..dice.roll(3) {
+            body.push_str(HOLDS[dice.roll(HOLDS.len())]);
+        }
+        body.push_str(FENCES[dice.roll(FENCES.len())]);
+        body.push('\n');
+    }
+    body
+}
+
+/// A code block with no closing line ends with what holds it: the body, a
+/// quote or a list item. Every made-up body of lines that open and close
+/// code blocks is read as a CommonMark reader reads it, and a body with a
+/// block that is left open is read and not valid. Two kinds of body are
+/// left out: one with a code block of a single blank line, which the tree
+/// holds as a code block of no line, and one where the lines make code in a
+/// paragraph, which goes over lines here: the CommonMark reader of this test
+/// keeps in it the spaces that indent the later line.
+#[test]
+fn a_code_block_with_no_closing_line_is_read_as_commonmark_reads_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut read, mut with_code, mut open, mut blank, mut spans) = (0, 0, 0, 0, 0);
+    for _ in 0..60_000 {
+        let body = of_fences(&mut dice);
+        let theirs = commonmark(&body);
+        if theirs.contains("[ t\"\\n\" ]") {
+            blank += 1;
+            continue;
+        }
+        if theirs.contains(" c\"") {
+            spans += 1;
+            continue;
+        }
+        let whole = file(&body);
+        let Ok(document) = parse(&whole) else {
+            continue;
+        };
+        read += 1;
+        let ours = outline(&document.body);
+        with_code += usize::from(ours.contains("code("));
+        let left_open = check(&document)
+            .iter()
+            .any(|problem| problem.code == "unclosed-fence");
+        open += usize::from(left_open);
+        assert_eq!(ours, theirs, "{body:?}");
+    }
+    // Enough of the bodies are read, hold code and leave it open, for this
+    // to say something.
+    assert!(
+        read > 55_000 && with_code > 50_000 && open > 40_000,
+        "{read} bodies read, {with_code} with code, {open} with a code block left open, \
+         {blank} left out for a code block of one blank line and {spans} for code in a \
+         paragraph"
+    );
+}
+
 /// What a line of a body with HTML is made of. The first eight can go on
 /// to a later line where they are in a paragraph.
 const TAGS: [&str; 41] = [
@@ -852,6 +938,7 @@ fn every_body_that_is_read_is_written_back() {
     bodies.extend((0..10000).map(|_| of_starts(&mut dice)));
     bodies.extend((0..10000).map(|_| of_tags(&mut dice)));
     bodies.extend((0..10000).map(|_| of_names(&mut dice)));
+    bodies.extend((0..10000).map(|_| of_fences(&mut dice)));
     fn starts_with_a_tag(blocks: &[Block]) -> bool {
         blocks.iter().any(|block| match &block.kind {
             BlockKind::Paragraph(content) => matches!(
@@ -889,7 +976,7 @@ fn every_body_that_is_read_is_written_back() {
     }
     // Enough of the bodies are read for this to say something.
     assert!(
-        read > 48000 && tags < 20,
+        read > 58000 && tags < 20,
         "{read} bodies read, {tags} not written for a tag that starts a paragraph"
     );
 }
@@ -956,9 +1043,10 @@ fn shape(blocks: &[Block]) -> String {
 /// A body can be shown while it arrives. Of the lines that have come, every
 /// block but the last is complete, and so is the last after a blank line,
 /// unless it is a list, a code block or HTML, which a blank line does not
-/// end if the code is indented or the HTML waits for its end. A complete
-/// block is in the whole body as it is in the part. A part that is not read,
-/// because a code block or a directive in it is open, shows nothing new.
+/// end if the code is indented or waits for its closing line, or the HTML
+/// waits for its end. A complete block is in the whole body as it is in the
+/// part. A part that is not read, because a directive in it is open, shows
+/// nothing new.
 ///
 /// One thing can still change in a complete block: a link or an image by
 /// reference is text until its definition has come. So where a definition
@@ -981,6 +1069,9 @@ fn no_line_changes_a_block_that_is_complete() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     for _ in 0..2000 {
         bodies.push(lines_of(&of_pieces(&mut dice)));
+    }
+    for _ in 0..2000 {
+        bodies.push(lines_of(of_fences(&mut dice).trim_end_matches('\n')));
     }
 
     let (mut read, mut cuts) = (0, 0);
@@ -1029,7 +1120,7 @@ fn no_line_changes_a_block_that_is_complete() {
     }
     // Enough bodies are read, and cut at enough places, for this to say something.
     assert!(
-        read > 1500 && cuts > 10000 && again > 100,
+        read > 3500 && cuts > 20000 && again > 100,
         "{read} bodies read, cut at {cuts} places, {waiting} of them with a definition \
          still to come, and at {again} of those a complete block is read again"
     );

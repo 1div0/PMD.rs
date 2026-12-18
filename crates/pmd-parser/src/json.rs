@@ -131,7 +131,7 @@ fn block(s: &mut String, b: &Block) {
             s.push_str("\"paragraph\",\"content\":");
             inlines(s, content);
         }
-        BlockKind::Code { info, text } => {
+        BlockKind::Code { info, text, .. } => {
             s.push_str("\"code\",\"info\":");
             string(s, info);
             s.push_str(",\"text\":");

@@ -277,6 +277,7 @@ impl<'a> Reader<'a> {
                 let kind = BlockKind::Code {
                     info: unescaped(info),
                     text: lines.join("\n"),
+                    open: false,
                 };
                 self.push(line, kind);
             } else {
@@ -576,8 +577,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// Ends the block that is taking lines. A code block between fences
-    /// ends only with its closing line, so ending one here is an error.
+    /// Ends the block that is taking lines.
     fn close_leaf(&mut self) -> Result<(), Error> {
         match std::mem::take(&mut self.leaf) {
             Leaf::None => {}
@@ -590,6 +590,7 @@ impl<'a> Reader<'a> {
                 let kind = BlockKind::Code {
                     info: String::new(),
                     text: lines.join("\n"),
+                    open: false,
                 };
                 self.push(line, kind);
             }
@@ -603,12 +604,17 @@ impl<'a> Reader<'a> {
                 }
                 self.push(line, BlockKind::Html(lines.join("\n")));
             }
-            Leaf::Code { line, .. } => {
-                return Err(Error::new(
-                    line,
-                    "unclosed-fence",
-                    "code block is never closed",
-                ));
+            Leaf::Code {
+                line, info, lines, ..
+            } => {
+                // With no closing line, it ends with what holds it, and it
+                // keeps the blank lines that came.
+                let kind = BlockKind::Code {
+                    info: unescaped(info),
+                    text: lines.join("\n"),
+                    open: true,
+                };
+                self.push(line, kind);
             }
             Leaf::Table(rows) => {
                 // Read for its definitions alone, a body has a block where
@@ -658,15 +664,32 @@ impl<'a> Reader<'a> {
                     }
                 }
                 Holding::Directive(name, _) => {
-                    return Err(Error::new(
-                        line,
-                        "unclosed-directive",
-                        format!("`{name}` directive is never closed"),
-                    ));
+                    // A code block with no closing line takes the line that
+                    // would close the directive, so the error names it.
+                    let message = match open_code(&blocks) {
+                        Some(code) => format!(
+                            "`{name}` directive is never closed, and neither is the code \
+                             block of line {code} in it"
+                        ),
+                        None => format!("`{name}` directive is never closed"),
+                    };
+                    return Err(Error::new(line, "unclosed-directive", message));
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// The line of the code block with no closing line that `blocks` end with,
+/// in whatever the last of them holds.
+fn open_code(blocks: &[Block]) -> Option<usize> {
+    let last = blocks.last()?;
+    match &last.kind {
+        BlockKind::Code { open: true, .. } => Some(last.line),
+        BlockKind::Quote(children) | BlockKind::Directive { children, .. } => open_code(children),
+        BlockKind::List { items, .. } => open_code(items.last()?),
+        _ => None,
     }
 }
 
@@ -1378,6 +1401,7 @@ mod tests {
         let code = |info: &str, text: &str| BlockKind::Code {
             info: info.to_string(),
             text: text.to_string(),
+            open: false,
         };
         // A longer line of the same character closes it, and the other does not.
         assert_eq!(kinds("```\na\n~~~\n`````"), [code("", "a\n~~~")]);
@@ -1387,7 +1411,38 @@ mod tests {
         );
         // Backticks with a backtick in what follows them open no code block.
         assert_eq!(kinds("``` a`b"), [para("``` a`b")]);
-        assert_eq!(code_of("~~~\ncode\n```"), ("unclosed-fence", 1));
+        // With no closing line it ends with what holds it, the body here,
+        // and it is marked as open. It keeps the blank lines that came.
+        let open = |text: &str| BlockKind::Code {
+            info: String::new(),
+            text: text.to_string(),
+            open: true,
+        };
+        assert_eq!(kinds("~~~\ncode\n```"), [open("code\n```")]);
+        assert_eq!(kinds("```"), [open("")]);
+        assert_eq!(kinds("````\na\n\n```\n\n"), [open("a\n\n```\n\n")]);
+        // In a quote and in a list item it ends where they end.
+        assert_eq!(
+            kinds("> ```\n> a\n\nb"),
+            [BlockKind::Quote(vec![block(1, open("a"))]), para("b")]
+        );
+        assert_eq!(
+            kinds("- ```\n  a\n\nb"),
+            [
+                BlockKind::List {
+                    start: None,
+                    items: vec![vec![block(1, open("a\n"))]]
+                },
+                para("b")
+            ]
+        );
+        // In a directive it takes the line that would close the directive.
+        let error = parse_body("::: note\n\n> ```\n> a\n```\n:::", 1).unwrap_err();
+        assert_eq!((error.code, error.line), ("unclosed-directive", 1));
+        assert_eq!(
+            error.message,
+            "`note` directive is never closed, and neither is the code block of line 5 in it"
+        );
         // A directive is not closed by colons in a code block of either kind.
         let note = kinds("::: note\n~~~\n:::\n~~~\n:::");
         assert!(
@@ -1451,7 +1506,8 @@ mod tests {
                                             5,
                                             BlockKind::Code {
                                                 info: String::new(),
-                                                text: "code".to_string()
+                                                text: "code".to_string(),
+                                                open: false,
                                             }
                                         )
                                     ]]
@@ -1473,7 +1529,8 @@ mod tests {
             [
                 BlockKind::Code {
                     info: "rust".to_string(),
-                    text: "```\n  # not a heading\n%literal".to_string()
+                    text: "```\n  # not a heading\n%literal".to_string(),
+                    open: false,
                 },
                 BlockKind::Rule
             ]
@@ -1502,7 +1559,8 @@ mod tests {
                     1,
                     BlockKind::Code {
                         info: String::new(),
-                        text: "%PMD:body\n%PMD:end".to_string()
+                        text: "%PMD:body\n%PMD:end".to_string(),
+                        open: false,
                     }
                 )]]
             }]
@@ -1518,6 +1576,7 @@ mod tests {
         let code = |text: &str| BlockKind::Code {
             info: String::new(),
             text: text.to_string(),
+            open: false,
         };
         assert_eq!(item("- ```\n  a\n     \n  b\n  ```"), code("a\n   \nb"));
         assert_eq!(
@@ -1558,7 +1617,15 @@ mod tests {
             [BlockKind::Quote(vec![block(1, para("a"))]), para("b")]
         );
         assert_eq!(kinds("> # a\nb").len(), 2);
-        assert_eq!(code_of("> ```\nb"), ("unclosed-fence", 1));
+        let open = BlockKind::Code {
+            info: String::new(),
+            text: String::new(),
+            open: true,
+        };
+        assert_eq!(
+            kinds("> ```\nb"),
+            [BlockKind::Quote(vec![block(1, open)]), para("b")]
+        );
         // A line that starts a block starts it, whatever could not
         // interrupt the paragraph where it is: a list that starts at 2,
         // an item with nothing in it.
@@ -1628,6 +1695,7 @@ mod tests {
             [BlockKind::Code {
                 info: String::new(),
                 text: text.to_string(),
+                open: false,
             }]
         };
         assert_eq!(kinds("  ```\n  a\n b\n    c\n   ```"), code("a\nb\n  c"));
@@ -1736,6 +1804,7 @@ mod tests {
         let code = |info: &str, text: &str| BlockKind::Code {
             info: info.to_string(),
             text: text.to_string(),
+            open: false,
         };
         assert_eq!(kinds("``` \u{a0}a \n```"), [code("\u{a0}a", "")]);
         assert_eq!(
@@ -1749,6 +1818,7 @@ mod tests {
         let code = |text: &str| BlockKind::Code {
             info: String::new(),
             text: text.to_string(),
+            open: false,
         };
         // Its lines are without four columns of what indents them.
         assert_eq!(kinds("    a  \n      b\n    c"), [code("a  \n  b\nc")]);
@@ -1830,6 +1900,7 @@ mod tests {
         let code = |text: &str| BlockKind::Code {
             info: String::new(),
             text: text.to_string(),
+            open: false,
         };
         let list = BlockKind::List {
             start: None,
@@ -2067,8 +2138,8 @@ mod tests {
 
     #[test]
     fn errors_carry_code_and_line() {
-        assert_eq!(code_of("text\n\n```\ncode"), ("unclosed-fence", 3));
-        assert_eq!(code_of("::: note\ntext"), ("unclosed-directive", 1));
+        assert_eq!(code_of("text\n\n::: note\ntext"), ("unclosed-directive", 3));
+        assert_eq!(code_of("text\n\n::: {\ntext"), ("bad-directive", 3));
         assert_eq!(code_of("text\n\n:::"), ("bad-directive", 3));
         assert_eq!(code_of("::: Not Valid"), ("bad-directive", 1));
         assert_eq!(code_of("| a | b |\n|---|\n"), ("bad-table", 1));
