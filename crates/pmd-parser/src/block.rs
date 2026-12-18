@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
+use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Definition, Inline, Join, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::definitions::Definitions;
 use crate::entities::unescaped;
@@ -163,7 +163,10 @@ struct Reader<'a> {
 /// them alone, which finds the paragraphs and reads no text. A definition
 /// has a bracket and a colon after its name, and a body with none of those,
 /// as most are, is read once.
-pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>, Error> {
+pub(crate) fn parse_body(
+    content: &str,
+    first_line: usize,
+) -> Result<(Vec<Block>, Vec<Definition>), Error> {
     let mut named = Definitions::default();
     if content.contains("]:") {
         // A body that is refused is refused below, for its first error.
@@ -171,7 +174,8 @@ pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>,
             named = found;
         }
     }
-    read(content, first_line, Some(&named)).map(|(blocks, _)| blocks)
+    let (blocks, _) = read(content, first_line, Some(&named))?;
+    Ok((blocks, named.into_list()))
 }
 
 /// Reads a body in which links and images by reference name the definitions
@@ -541,7 +545,7 @@ impl<'a> Reader<'a> {
     /// is line `line`. Gives the text that is left, with the line it starts
     /// on, or nothing if the lines were definitions and nothing else.
     fn defined<'t>(&mut self, line: usize, text: &'t str) -> Option<(usize, &'t str)> {
-        let start = self.found.leading(text);
+        let start = self.found.leading(text, line);
         // The spaces that end a line stay, but for the last line: two or
         // more of them before a line end are a hard break.
         let rest = text[start..].trim_start_matches(BLANKS);
@@ -1087,6 +1091,7 @@ mod tests {
     fn kinds(src: &str) -> Vec<BlockKind> {
         parse_body(src, 1)
             .unwrap()
+            .0
             .into_iter()
             .map(|b| b.kind)
             .collect()
@@ -2178,7 +2183,9 @@ mod tests {
         assert_eq!(rows[0].cells[0].content, [to("to:a", "a")]);
         // The text after the definitions is the paragraph, on its own line.
         assert_eq!(
-            parse_body("[a]: to:a\n[b]:\n  to:b\n  text [b]\n\nmore", 5).unwrap(),
+            parse_body("[a]: to:a\n[b]:\n  to:b\n  text [b]\n\nmore", 5)
+                .unwrap()
+                .0,
             [
                 block(8, BlockKind::Paragraph(vec![t("text "), to("to:b", "b")])),
                 block(10, para("more")),
@@ -2209,7 +2216,7 @@ mod tests {
             ])]
         );
         assert_eq!(kinds("[a]: to:a\n---"), [BlockKind::Rule]);
-        let heading = parse_body("[a]: to:a\ntext\n---", 1).unwrap();
+        let heading = parse_body("[a]: to:a\ntext\n---", 1).unwrap().0;
         assert_eq!(heading[0].line, 2);
         assert!(matches!(
             heading[0].kind,

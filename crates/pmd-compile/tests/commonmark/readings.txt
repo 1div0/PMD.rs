@@ -1,6 +1,6 @@
 # How the parser reads each example of `examples.txt`, beside a CommonMark reader.
 # Written by the test `commonmark`. Of 652: read the same 652, read as something else 0,
-# refused for their syntax 0. Of those that are read, 192 are not valid, for the
+# refused for their syntax 0. Of those that are read, 201 are not valid, for the
 # rule that follows the word.
 1 same
 2 same
@@ -208,10 +208,10 @@
 204 same relative-link
 205 same relative-link
 206 same relative-link
-207 same
-208 same
+207 same unused-definition
+208 same unused-definition
 209 same
-210 same
+210 same unused-definition
 211 same
 212 same
 213 same
@@ -318,7 +318,7 @@
 314 same
 315 same
 316 same
-317 same
+317 same unused-definition
 318 same
 319 same
 320 same
@@ -538,15 +538,15 @@
 534 same relative-link
 535 same relative-link
 536 same raw-html
-537 same
-538 same
+537 same unused-definition
+538 same unused-definition
 539 same relative-link
 540 same relative-link
 541 same relative-link
 542 same relative-link
 543 same relative-link
-544 same relative-link
-545 same
+544 same duplicate-definition
+545 same unused-definition
 546 same
 547 same
 548 same
@@ -564,7 +564,7 @@
 560 same relative-link
 561 same relative-link
 562 same relative-link
-563 same
+563 same unused-definition
 564 same relative-link
 565 same relative-link
 566 same relative-link
@@ -593,7 +593,7 @@
 589 same external-image
 590 same
 591 same external-image
-592 same
+592 same unused-definition
 593 same relative-link
 594 same
 595 same

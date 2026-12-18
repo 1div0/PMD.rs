@@ -243,11 +243,12 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
     };
     let meta = parse_entries(&sections.expect("meta")?, "bad-meta")?;
     let body_section = sections.expect("body")?;
-    let body = block::parse_body(body_section.content, body_section.line + 1)?;
+    let (body, definitions) = block::parse_body(body_section.content, body_section.line + 1)?;
     let mut doc = Document {
         version,
         meta,
         body,
+        definitions,
         style: None,
         assets: Vec::new(),
         layout: None,
@@ -319,9 +320,11 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                 })
             }
             6 => {
+                let (blocks, definitions) = block::parse_body(section.content, section.line + 1)?;
                 doc.comments = Some(Comments {
                     line: section.line,
-                    blocks: block::parse_body(section.content, section.line + 1)?,
+                    blocks,
+                    definitions,
                 })
             }
             _ => {

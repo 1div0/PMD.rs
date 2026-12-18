@@ -516,7 +516,7 @@ fn reference_at(
         (&src[text.0..text.1], after)
     };
     let (target, title) = named.get(label)?;
-    Some((target.clone(), title.clone(), end))
+    Some((target.to_string(), title.to_string(), end))
 }
 
 /// An escape or a character by name or number, or else the character at
@@ -1416,7 +1416,7 @@ mod tests {
     /// Reads a text of a body that holds these definitions.
     fn with(definitions: &str, src: &str) -> Vec<Inline> {
         let mut named = Definitions::default();
-        assert_eq!(named.leading(definitions), definitions.len());
+        assert_eq!(named.leading(definitions, 1), definitions.len());
         super::parse_inlines(src, &named)
     }
 

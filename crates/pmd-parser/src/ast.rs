@@ -8,6 +8,8 @@ pub struct Document<'a> {
     /// Metadata entries in file order. Keys may repeat.
     pub meta: Vec<(&'a str, &'a str)>,
     pub body: Vec<Block>,
+    /// The definitions of the body, in the order they are written.
+    pub definitions: Vec<Definition>,
     /// Kept as written. `LAYOUT.md` says how it is read.
     pub style: Option<Raw<'a>>,
     pub assets: Vec<Asset<'a>>,
@@ -191,6 +193,26 @@ pub struct Comments {
     /// Line of the section's marker.
     pub line: usize,
     pub blocks: Vec<Block>,
+    /// The definitions of the section, which are apart from the body's.
+    pub definitions: Vec<Definition>,
+}
+
+/// A definition: a name for a target, which a link or an image by reference
+/// names. It is no block, and nothing of it is shown. A document is not
+/// valid with one that nothing names, or with a second one of a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Definition {
+    /// 1-based line in the file where it starts.
+    pub line: usize,
+    /// Its name as it is written between its brackets.
+    pub name: String,
+    pub target: String,
+    pub title: String,
+    /// The line of the first definition of the name, if this is a later
+    /// one. Only the first is what a link or an image names.
+    pub first: Option<usize>,
+    /// Whether a link or an image names it.
+    pub used: bool,
 }
 
 /// One comment, as its attributes give it. Nothing here is checked.

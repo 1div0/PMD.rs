@@ -2,42 +2,82 @@
 //! `SPEC.md`, which follows CommonMark. A definition is a label, a colon, a
 //! target and a title, at the start of a paragraph.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
+use crate::ast::Definition;
 use crate::inline::{skip_blank, target_at, title_at};
 
 /// A label holds this many characters at most.
 const MAX_LABEL: usize = 999;
 
-/// The definitions of a body: the target and the title that each label names.
+/// The definitions of a body, in the order they are written, and the target
+/// and the title that each label names.
 #[derive(Default)]
-pub(crate) struct Definitions(HashMap<String, (String, String)>);
+pub(crate) struct Definitions {
+    list: Vec<Definition>,
+    /// Where the first definition of each label is in the list, by the label
+    /// as two spellings of it are compared.
+    first: HashMap<String, usize>,
+    /// Which of the list a link or an image has named.
+    named: Vec<Cell<bool>>,
+}
 
 impl Definitions {
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 
     /// The target and the title that a label names, with the label as it is
-    /// written between its brackets.
-    pub(crate) fn get(&self, label: &str) -> Option<&(String, String)> {
+    /// written between its brackets. The definition is from then on one that
+    /// a link or an image names.
+    pub(crate) fn get(&self, label: &str) -> Option<(&str, &str)> {
         if label.len() > 4 * MAX_LABEL {
             return None;
         }
-        self.0.get(&normalized(label))
+        let &at = self.first.get(&normalized(label))?;
+        self.named[at].set(true);
+        let found = &self.list[at];
+        Some((&found.target, &found.title))
     }
 
     /// The definitions that `text` starts with, where `text` is the lines of
-    /// a paragraph: each is added, and what is returned is where the text of
-    /// the paragraph starts. Of two definitions of one label, the first is
-    /// the one that counts.
-    pub(crate) fn leading(&mut self, text: &str) -> usize {
+    /// a paragraph and the first of them is line `line`: each is added, and
+    /// what is returned is where the text of the paragraph starts. Of two
+    /// definitions of one label, the first is the one that counts.
+    pub(crate) fn leading(&mut self, text: &str, mut line: usize) -> usize {
         let mut at = 0;
         while let Some((label, target, title, end)) = definition(text, at) {
-            self.0.entry(normalized(label)).or_insert((target, title));
+            let first = match self.first.entry(normalized(label)) {
+                Entry::Occupied(first) => Some(self.list[*first.get()].line),
+                Entry::Vacant(first) => {
+                    first.insert(self.list.len());
+                    None
+                }
+            };
+            self.list.push(Definition {
+                line,
+                name: label.to_string(),
+                target,
+                title,
+                first,
+                used: false,
+            });
+            self.named.push(Cell::new(false));
+            line += text[at..end].matches('\n').count();
             at = end;
         }
         at
+    }
+
+    /// The definitions, each with whether a link or an image named it.
+    pub(crate) fn into_list(self) -> Vec<Definition> {
+        let mut list = self.list;
+        for (definition, named) in list.iter_mut().zip(&self.named) {
+            definition.used = named.get();
+        }
+        list
     }
 }
 
@@ -210,8 +250,8 @@ mod tests {
     fn a_label_is_found_whatever_its_case_and_its_spaces() {
         let mut definitions = Definitions::default();
         let text = "[Ab  c]: one\n[AB C]: two\n[ẞ]: three\n";
-        assert_eq!(definitions.leading(text), text.len());
-        let target = |label: &str| definitions.get(label).map(|(target, _)| target.as_str());
+        assert_eq!(definitions.leading(text, 1), text.len());
+        let target = |label: &str| definitions.get(label).map(|(target, _)| target);
         assert_eq!(target("ab c"), Some("one"));
         assert_eq!(target(" aB\n\tC "), Some("one"));
         assert_eq!(target("SS"), Some("three"));
@@ -221,8 +261,35 @@ mod tests {
         assert_eq!(target(r"ab\ c"), None);
         // The i without a dot is a letter of its own.
         let mut dotless = Definitions::default();
-        dotless.leading("[ı]: one\n[I]: two");
-        assert_eq!(dotless.get("ı").map(|found| found.0.as_str()), Some("one"));
-        assert_eq!(dotless.get("i").map(|found| found.0.as_str()), Some("two"));
+        dotless.leading("[ı]: one\n[I]: two", 1);
+        assert_eq!(dotless.get("ı").map(|found| found.0), Some("one"));
+        assert_eq!(dotless.get("i").map(|found| found.0), Some("two"));
+    }
+
+    #[test]
+    fn each_definition_has_its_line_its_first_and_whether_it_is_named() {
+        let mut definitions = Definitions::default();
+        let text = "[a]: one\n[b]:\n  two\n  'title'\n[A]: three\n[c]: four\ntext";
+        assert_eq!(definitions.leading(text, 7), text.len() - 4);
+        assert!(definitions.get("B").is_some());
+        assert!(definitions.get("d").is_none());
+        let list = definitions.into_list();
+        let seen: Vec<_> = list
+            .iter()
+            .map(|d| (d.line, d.name.as_str(), d.first, d.used))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (7, "a", None, false),
+                (8, "b", None, true),
+                (11, "A", Some(7), false),
+                (12, "c", None, false)
+            ]
+        );
+        assert_eq!(
+            (list[1].target.as_str(), list[1].title.as_str()),
+            ("two", "title")
+        );
     }
 }
