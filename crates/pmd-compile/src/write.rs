@@ -429,13 +429,16 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
                 false => (b'`', ""),
             };
             // A line of nothing but the mark, as many as the fence has,
-            // would close it, with up to three spaces before them.
+            // would close it, with up to three spaces before them. A tab
+            // before them can be as narrow as one space, where the block
+            // is in a list item.
             let ticks = |line: &str| {
                 let line = line.trim_end_matches([' ', '\t']);
-                let spaces = line.bytes().take_while(|&b| b == b' ').count();
-                let line = &line[spaces..];
-                let all = spaces < 4 && !line.is_empty() && line.bytes().all(|b| b == mark);
-                if all { line.len() } else { 0 }
+                let rest = line.trim_start_matches([' ', '\t']);
+                let before = &line[..line.len() - rest.len()];
+                let near = before.len() < 4 || before.contains('\t');
+                let all = near && !rest.is_empty() && rest.bytes().all(|b| b == mark);
+                if all { rest.len() } else { 0 }
             };
             let longest = text.split('\n').map(ticks).max().unwrap_or(0);
             let fence = char::from(mark).to_string().repeat(3.max(longest + 1));

@@ -207,6 +207,17 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
         body(&[block(code("a\n    ````\nb"))]).unwrap(),
         "```md\na\n    ````\nb\n```"
     );
+    // A tab before the backticks is one column wide in a list item whose
+    // text starts at the fourth column, and the line would close it there.
+    let item = vec![block(code("\t```"))];
+    let list = BlockKind::List {
+        start: Some(1),
+        items: vec![item],
+    };
+    assert_eq!(
+        body(&[block(list)]).unwrap(),
+        "1. ````md\n   \t```\n   ````"
+    );
     assert_eq!(body(&[block(code("a\n\n"))]).unwrap(), "```md\na\n\n\n```");
     assert_eq!(body(&[block(code(""))]).unwrap(), "```md\n```");
     // An info string with a backtick goes after tildes, and then a line of
