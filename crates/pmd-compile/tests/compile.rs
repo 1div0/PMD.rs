@@ -194,6 +194,30 @@ fn a_code_block_with_no_closing_line_is_closed_and_noted() {
 }
 
 #[test]
+fn a_definition_that_is_left_out_is_noted() {
+    // A link is written with its target, so no definition is in the body.
+    let markdown = "See [the spec][SPEC] and [c  d][].\n\n[spec]: to:spec\n[Spec]: to:other\n[old]: to:old \"t\"\n[C D]:\n  to:c\n\n- [c d]: to:third\n  [spec]: to:fourth\n";
+    assert_eq!(
+        body(markdown),
+        "See [the spec](to:spec) and [c  d](to:c).\n\n-"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "4: a second definition of a name is left out",
+            "5: a definition that no link and no image names is left out",
+            "9: a second definition of a name is left out",
+            "10: a second definition of a name is left out"
+        ]
+    );
+    // With every definition named once, there is nothing to say.
+    assert_eq!(
+        notes("[a] and [x][B]\n\n[a]: to:a\n[b]: to:b"),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
 fn the_front_matter_is_the_meta_section() {
     let markdown = "---\ntitle: \"On: colons\"\nauthors: [Ada, 'Charles B.']\nkeywords:\n  - one\n  - two\ndate: 2026-12-12\nlang: en\nCustom_Key: yes\n---\n\n# Not the title\n";
     let file = compiled(markdown).text;

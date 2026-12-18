@@ -1,10 +1,11 @@
 //! Reads Markdown as the blocks of a body.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
 use pulldown_cmark::{
-    Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, Tag,
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, RefDefs, Tag,
 };
 
 /// Something the compiler did that the author may want to know of.
@@ -41,22 +42,121 @@ pub(crate) fn read(source: &str) -> Markdown {
         | Options::ENABLE_GFM;
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
+    let mut parser = Parser::new_ext(source, options).into_offset_iter();
+    let events: Vec<_> = parser.by_ref().collect();
+    let left_out = left_out(source, options, &events, parser.reference_definitions());
     let mut reader = Reader {
         source,
-        events: Parser::new_ext(source, options)
-            .into_offset_iter()
-            .collect(),
+        events,
         at: 0,
         starts,
         front: None,
         notes: Vec::new(),
     };
     let blocks = reader.blocks();
+    for (at, text) in left_out {
+        let line = reader.starts.partition_point(|&start| start <= at);
+        reader.note(line, text);
+    }
+    reader.notes.sort_by_key(|note| note.line);
     Markdown {
         front: reader.front,
         blocks,
         notes: reader.notes,
     }
+}
+
+/// How many definitions of one name are looked for after its first.
+const MAX_AGAIN: usize = 32;
+
+/// The definitions that are not in what is written, each with where it
+/// starts in the source and the note on it: one that no link and no image
+/// names, and a later one of a name that has one already. A link is written
+/// with its target beside it, so the others leave nothing.
+///
+/// `first` is the first definition of each name, which is all that the
+/// reader keeps. A later one is found by reading the source again with
+/// another name given to the ones that are known, which leaves every line
+/// what it was: as often as that turns up one more, up to `MAX_AGAIN` times.
+fn left_out(
+    source: &str,
+    options: Options,
+    events: &[(Event<'_>, Range<usize>)],
+    first: &RefDefs<'_>,
+) -> Vec<(usize, &'static str)> {
+    let mut found = Vec::new();
+    let mut named = HashSet::new();
+    for (event, _) in events {
+        if let Event::Start(Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. }) =
+            event
+            && matches!(
+                link_type,
+                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+            )
+            && let Some(definition) = first.get(id)
+        {
+            named.insert(definition.span.start);
+        }
+    }
+    // A character that the source does not hold, to make names of.
+    let Some(other) = ('\u{1}'..='\u{8}').find(|&ch| !source.contains(ch)) else {
+        return found;
+    };
+    let mut renamed = String::new();
+    for (_, definition) in first.iter() {
+        if !named.contains(&definition.span.start) {
+            let text = "a definition that no link and no image names is left out";
+            found.push((definition.span.start, text));
+        }
+        if renamed.is_empty() {
+            renamed = source.to_string();
+        }
+        rename(&mut renamed, definition.span.start, other);
+    }
+    for _ in 0..MAX_AGAIN {
+        if renamed.is_empty() {
+            break;
+        }
+        let parser = Parser::new_ext(&renamed, options);
+        let again: Vec<usize> = parser
+            .reference_definitions()
+            .iter()
+            .filter(|(name, _)| first.get(name).is_some())
+            .map(|(_, definition)| definition.span.start)
+            .collect();
+        if again.is_empty() {
+            break;
+        }
+        for start in again {
+            found.push((start, "a second definition of a name is left out"));
+            rename(&mut renamed, start, other);
+        }
+    }
+    found
+}
+
+/// Gives the definition that starts at `start` with its `[` a name made of
+/// `other`, of the length that its name has. Its lines stay as they are.
+fn rename(text: &mut String, start: usize, other: char) {
+    let mut name = String::new();
+    let mut chars = text[start + 1..].chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            ']' => break,
+            '\n' => name.push(ch),
+            // A bracket after a backslash is of the name.
+            '\\' => {
+                name.push(other);
+                match chars.next() {
+                    Some('\n') => name.push('\n'),
+                    Some(next) => name.extend(std::iter::repeat_n(other, next.len_utf8())),
+                    None => {}
+                }
+            }
+            _ => name.extend(std::iter::repeat_n(other, ch.len_utf8())),
+        }
+    }
+    text.replace_range(start + 1..start + 1 + name.len(), &name);
 }
 
 struct Reader<'a> {
@@ -609,6 +709,118 @@ mod tests {
         assert!(
             read_both > 19_000 && open > 10_000,
             "{read_both} bodies read, {open} with a code block left open"
+        );
+    }
+
+    /// What a line with definitions and names is made of.
+    const NAMES: [&str; 40] = [
+        "[a]: x:a",
+        "[b]: <x:b> 'title'",
+        "[A]: x:other",
+        "[c d]: x:c \"t\"",
+        "[a]:",
+        "[b]: x:b \"t\" no",
+        "[e]: x:e (t",
+        "x:y",
+        "'t'",
+        "text",
+        "more",
+        "",
+        "",
+        "",
+        "===",
+        "# [a]",
+        "[a]",
+        "[b]",
+        "[c  D]",
+        "[e]",
+        "[a][b]",
+        "[a][]",
+        "[b][x]",
+        "[x][a]",
+        "[x]",
+        "![a]",
+        "![x][b]",
+        "*[a*]",
+        "[a](x:q)",
+        "[*a*][b]",
+        "`[a]`",
+        "[a",
+        "]",
+        "[",
+        "[]",
+        "(x:r)",
+        "[a [b] c]",
+        "[a [x] c][b]",
+        "\\[a]",
+        "[x]: x:x",
+    ];
+
+    /// The notes on the definitions that are left out are on the definitions
+    /// that a reader of PMD reports in the same text, and on no other: the
+    /// lines of the two notes on made-up Markdown are the lines of the two
+    /// errors. Left out, as in the test of links by reference beside a
+    /// CommonMark reader: a backslash and a bracket straight after a bracket,
+    /// and a definition in a quote or a list item with its target on a line
+    /// of its own.
+    #[test]
+    fn a_definition_that_is_left_out_has_a_note() {
+        let starts = ["", "", "", "", "> ", "- ", "1. ", "  ", "    "];
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut read_both, mut unused, mut again) = (0, 0, 0);
+        for _ in 0..30_000 {
+            let mut body = String::new();
+            for _ in 0..1 + dice.roll(8) {
+                for _ in 0..dice.roll(3) {
+                    body.push_str(starts[dice.roll(starts.len())]);
+                }
+                for nth in 0..dice.roll(4) {
+                    let at_start = body.is_empty() || body.ends_with('\n');
+                    let name = NAMES[dice.roll(NAMES.len())];
+                    let space = nth > 0 && dice.roll(2) == 0 && !at_start;
+                    let escaped = name.starts_with("\\[") && body.ends_with(']');
+                    let directive = name.starts_with(char::is_alphabetic) && body.ends_with(':');
+                    if space || escaped || directive {
+                        body.push(' ');
+                    }
+                    body.push_str(name);
+                }
+                let line = body.rsplit('\n').next().unwrap_or_default();
+                if line.trim_end().ends_with("]:") && line.starts_with(['>', '-', '1']) {
+                    body.push_str(" x:y");
+                }
+                body.push('\n');
+            }
+            if dice.roll(2) == 0 {
+                body.push_str("\n[a]: x:last\n[b]: x:b\n");
+            }
+            let file = format!("%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n{body}\n%PMD:end\n");
+            let Ok(document) = pmd_parser::parse(&file) else {
+                continue;
+            };
+            read_both += 1;
+            // The body starts on the fifth line of the file.
+            let errors: Vec<(usize, bool)> = pmd_parser::check(&document)
+                .iter()
+                .filter(|error| error.code.ends_with("-definition"))
+                .map(|error| (error.line - 4, error.code == "duplicate-definition"))
+                .collect();
+            let notes: Vec<(usize, bool)> = read(&body)
+                .notes
+                .iter()
+                .filter(|note| note.text.contains("definition"))
+                .map(|note| (note.line, note.text.contains("second")))
+                .collect();
+            unused += usize::from(errors.iter().any(|error| !error.1));
+            again += usize::from(errors.iter().any(|error| error.1));
+            assert_eq!(notes, errors, "{body:?}");
+        }
+        // Enough of the bodies have a definition of each kind for this to say
+        // something.
+        assert!(
+            read_both > 29_000 && unused > 8_000 && again > 1_000,
+            "{read_both} bodies read, {unused} with a definition that nothing names, {again} \
+             with a second definition of a name"
         );
     }
 }
