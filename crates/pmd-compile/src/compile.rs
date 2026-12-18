@@ -514,6 +514,7 @@ impl Targets<'_, '_> {
                     align,
                     mut head,
                     mut rows,
+                    bare,
                 } => {
                     for row in head.iter_mut().chain(&mut rows) {
                         for cell in &mut row.cells {
@@ -521,7 +522,12 @@ impl Targets<'_, '_> {
                             cell.content = self.inlines(content, row.line, true)?;
                         }
                     }
-                    BlockKind::Table { align, head, rows }
+                    BlockKind::Table {
+                        align,
+                        head,
+                        rows,
+                        bare,
+                    }
                 }
                 BlockKind::Directive {
                     name,

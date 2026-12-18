@@ -72,7 +72,8 @@ fn reading(text: &str, blocks: &[Block]) -> Result<(), Option<pmd_parser::Error>
 
 /// The blocks without what the text does not say: the line of each block,
 /// whether a cell is written as the text it holds, whether a code block has
-/// its closing line, and how many cells a row is written with.
+/// its closing line, how many cells a row is written with, and whether a
+/// row has a pipe at its start and at its end.
 pub fn bare(blocks: &[Block]) -> Vec<Block> {
     fn row(row: &TableRow) -> TableRow {
         let cell = |cell: &Cell| Cell {
@@ -84,6 +85,7 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
             attrs: row.attrs.clone(),
             cells: row.cells.iter().map(cell).collect(),
             written: None,
+            bare: false,
         }
     }
     let kind = |kind: &BlockKind| match kind {
@@ -92,10 +94,13 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
             start: *start,
             items: items.iter().map(|item| bare(item)).collect(),
         },
-        BlockKind::Table { align, head, rows } => BlockKind::Table {
+        BlockKind::Table {
+            align, head, rows, ..
+        } => BlockKind::Table {
             align: align.clone(),
             head: head.iter().map(row).collect(),
             rows: rows.iter().map(row).collect(),
+            bare: false,
         },
         BlockKind::Directive {
             name,
@@ -458,7 +463,9 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
             lines.extend(inner.into_iter().map(quoted));
         }
         BlockKind::List { start, items } => list(*start, items, mark, lines),
-        BlockKind::Table { align, head, rows } => {
+        BlockKind::Table {
+            align, head, rows, ..
+        } => {
             lines.extend(head.iter().map(|row| row_line(row, joins)));
             let marks = align.iter().map(|align| match align {
                 Align::None => "---",
@@ -874,9 +881,17 @@ fn guarded(line: &str) -> String {
         || line.starts_with("~~~")
         || line.starts_with("::")
         || line.starts_with("%PMD:");
+    // Under a line of text with as many cells, a line of dashes, colons and
+    // pipes would make a table of the two.
+    let of_one = |b: u8| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t');
+    let delimits = line.contains('|') && line.bytes().all(of_one);
     match (first, numbered) {
         (true, _) => format!("\\{line}"),
         (_, true) => format!("{}\\{}", &line[..digits], &line[digits..]),
+        _ if delimits => {
+            let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+            format!("{}\\{}", &line[..blanks], &line[blanks..])
+        }
         _ => line.to_string(),
     }
 }

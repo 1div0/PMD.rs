@@ -265,7 +265,9 @@ fn outline(blocks: &[Block]) -> String {
                 }
                 out.push_str("] ");
             }
-            BlockKind::Table { align, head, rows } => {
+            BlockKind::Table {
+                align, head, rows, ..
+            } => {
                 let align: Vec<&str> = align
                     .iter()
                     .map(|align| match align {
@@ -730,13 +732,25 @@ fn a_code_block_with_no_closing_line_is_read_as_commonmark_reads_it() {
     );
 }
 
-/// What a line of a body with tables is: rows of one to four cells, one of
-/// them with no pipe at its end, rows that can be delimiter rows, and lines
-/// that end a table.
-const ROWS: [&str; 29] = [
+/// What a line of a body with tables is: rows of one to four cells, some
+/// with no pipe at their start, at their end or anywhere, rows that can be
+/// delimiter rows, and lines that end a table.
+const ROWS: [&str; 41] = [
     "| a |",
     "| b |",
     "| a",
+    "| a | b",
+    "a | b",
+    "c | d |",
+    "x | y | z",
+    "a \\| b | c",
+    "a|",
+    "text",
+    "===",
+    "-|-",
+    "--- | ---",
+    ":-|-:|",
+    "-|",
     "| a | b |",
     "| c | d |",
     "| 1 | 2 | 3 |",
@@ -766,7 +780,12 @@ const ROWS: [&str; 29] = [
 ];
 
 /// A header row and a delimiter row of as many cells, which start a table.
-const HEADS: [(&str, &str); 6] = [
+const HEADS: [(&str, &str); 11] = [
+    ("a | b", "-|-"),
+    ("a | b |", "|---|---"),
+    ("| a | b", "--- | ---|"),
+    ("a|", "-|"),
+    ("| a | b |", ":-|-:"),
     ("| a |", "|---|"),
     ("| a | b |", "|---|:-:|"),
     ("| a | b |", "| --- | --- |"),
@@ -810,35 +829,43 @@ fn of_rows(dice: &mut Dice) -> String {
     body
 }
 
-/// A table is read as GitHub Flavored Markdown reads it, where its rows
-/// start and end with a pipe: a row that is written with fewer cells than
-/// the table has columns has empty cells after them, one with more is
-/// without those that have no column, and a delimiter row under a row with
-/// another number of cells makes no table. Every made-up body of such rows
-/// is read as a reader of that Markdown reads it, and a body with a row of
-/// another number of cells is read and not valid. Two kinds of body are left
-/// out. One has two or more header rows, which that Markdown does not have
-/// and reads as a paragraph and one header row. The other has a row of a
-/// table with no pipe at its end, which is a row there and an error here.
+/// The lines, counted from one, of the header rows with no pipe at their
+/// start that are the first of their table.
+fn bare_heads(blocks: &[Block], lines: &mut Vec<usize>) {
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Table { head, .. } if head[0].bare => lines.push(head[0].line),
+            BlockKind::Quote(children) => bare_heads(children, lines),
+            BlockKind::List { items, .. } => {
+                items.iter().for_each(|item| bare_heads(item, lines));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A table is read as GitHub Flavored Markdown reads it: a row that is
+/// written with fewer cells than the table has columns has empty cells
+/// after them, one with more is without those that have no column, a row
+/// needs no pipe at its start or at its end, a line of text straight after
+/// a table is a row of it, and a delimiter row under a row with another
+/// number of cells makes no table. Every made-up body of such rows is read
+/// as a reader of that Markdown reads it, and a body with a row of another
+/// number of cells or without one of the two pipes is read and not valid.
+/// One kind of body is left out: with two or more header rows, which that
+/// Markdown does not have and reads as a paragraph and one header row. And
+/// the reader of this test has a table whose header row starts with no pipe
+/// only at the start of a paragraph, where that Markdown has it under any
+/// line of one: it is given a blank line above such a header row.
 #[test]
 fn a_table_row_is_read_as_github_flavored_markdown_reads_it() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     let (mut read, mut tables, mut uneven, mut text) = (0, 0, 0, 0);
-    let (mut heads, mut ends) = (0, 0);
+    let (mut heads, mut bare, mut apart) = (0, 0, 0);
     for _ in 0..60_000 {
         let body = of_rows(&mut dice);
         let whole = file(&body);
-        let document = match parse(&whole) {
-            Ok(document) => document,
-            Err(error) => {
-                assert!(
-                    error.message.contains("ends with `|`"),
-                    "{error:?} {body:?}"
-                );
-                ends += 1;
-                continue;
-            }
-        };
+        let document = parse(&whole).unwrap_or_else(|error| panic!("{error:?} {body:?}"));
         let ours = outline(&document.body);
         if ours.matches("head[").count() != ours.matches("table(").count() {
             heads += 1;
@@ -853,16 +880,44 @@ fn a_table_row_is_read_as_github_flavored_markdown_reads_it() {
             problems.iter().all(|problem| problem.code == "bad-table"),
             "{problems:?} {body:?}"
         );
-        uneven += usize::from(!problems.is_empty());
-        assert_eq!(ours, with_tables(&body), "{body:?}");
+        let without = |problem: &&pmd_parser::Error| problem.message.contains("starts with `|`");
+        uneven += usize::from(problems.iter().any(|problem| !without(&problem)));
+        bare += usize::from(problems.iter().any(|problem| without(&problem)));
+        let mut lines = Vec::new();
+        bare_heads(&document.body, &mut lines);
+        let first = whole[..whole.find(&body).unwrap()].matches('\n').count() + 1;
+        let mut theirs: Vec<&str> = body.split('\n').collect();
+        // What a line is after what holds it.
+        let held = |line: &str| -> String {
+            let holds = ["> ", "- ", "1. ", "   ", "  "];
+            let hold = holds.iter().find_map(|hold| line.strip_prefix(hold));
+            hold.unwrap_or(line).to_string()
+        };
+        for line in lines.iter().rev().filter(|&&line| line > first) {
+            let above = theirs[line - first - 1];
+            if held(theirs[line - first]).starts_with('|') || held(above).is_empty() {
+                continue;
+            }
+            let blank = if above.starts_with('>') { ">" } else { "" };
+            theirs.insert(line - first, blank);
+            apart += 1;
+        }
+        assert_eq!(ours, with_tables(&theirs.join("\n")), "{body:?}");
     }
-    // Enough of the bodies have a table, a row of another number of cells
-    // and a delimiter row that makes no table, for this to say something.
+    // Enough of the bodies have a table, a row of another number of cells,
+    // a row without one of its two pipes and a delimiter row that makes no
+    // table, for this to say something.
     assert!(
-        read > 48_000 && tables > 36_000 && uneven > 25_000 && text > 15_000,
+        read > 50_000
+            && tables > 40_000
+            && uneven > 28_000
+            && bare > 30_000
+            && text > 10_000
+            && apart > 6_000,
         "{read} bodies read, {tables} with a table, {uneven} with a row of another number of \
-         cells, {text} with a delimiter row that is text, {heads} left out for their header \
-         rows and {ends} for a row with no pipe at its end"
+         cells, {bare} with a row without one of its two pipes, {text} with a delimiter row \
+         that is text, {heads} left out for their header rows, and {apart} header rows given \
+         a blank line above them"
     );
 }
 
@@ -1190,7 +1245,9 @@ fn shape(blocks: &[Block]) -> String {
             BlockKind::Directive { children, .. } => {
                 write!(out, "directive[ {}] ", shape(children)).unwrap()
             }
-            BlockKind::Table { align, head, rows } => {
+            BlockKind::Table {
+                align, head, rows, ..
+            } => {
                 let cells = |rows: &[pmd_parser::TableRow]| {
                     let cells: Vec<usize> = rows.iter().map(|row| row.cells.len()).collect();
                     format!("{cells:?}")

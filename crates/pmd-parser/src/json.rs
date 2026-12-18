@@ -149,7 +149,9 @@ fn block(s: &mut String, b: &Block) {
             s.push_str(",\"items\":");
             list(s, items, |s, item| blocks(s, item));
         }
-        BlockKind::Table { align, head, rows } => {
+        BlockKind::Table {
+            align, head, rows, ..
+        } => {
             s.push_str("\"table\",\"align\":");
             list(s, align, |s, a| {
                 string(

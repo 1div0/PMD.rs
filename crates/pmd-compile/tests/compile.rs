@@ -244,6 +244,21 @@ fn a_table_row_that_is_filled_or_cut_is_noted() {
 }
 
 #[test]
+fn a_table_is_written_with_a_pipe_at_both_ends_of_every_row() {
+    // The Markdown needs neither, and a document needs both.
+    let markdown = "Item | Qty\n--- | --:\nPaper | 2\n| Ink | 1\nPens | 3 |\n";
+    assert_eq!(
+        body(markdown),
+        "| Item | Qty |\n|---|--:|\n| Paper | 2 |\n| Ink | 1 |\n| Pens | 3 |"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    // The reader has such a table at the start of a paragraph only. Under
+    // other lines its rows are text, and are written to be read as text.
+    let markdown = "Sizes:\nItem | Qty\n--- | --:\n";
+    assert_eq!(body(markdown), "Sizes:\nItem | Qty\n\\--- | --:");
+}
+
+#[test]
 fn the_front_matter_is_the_meta_section() {
     let markdown = "---\ntitle: \"On: colons\"\nauthors: [Ada, 'Charles B.']\nkeywords:\n  - one\n  - two\ndate: 2026-12-12\nlang: en\nCustom_Key: yes\n---\n\n# Not the title\n";
     let file = compiled(markdown).text;

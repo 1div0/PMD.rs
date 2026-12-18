@@ -87,7 +87,12 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                     items,
                 }
             }
-            BlockKind::Table { align, head, rows } => {
+            BlockKind::Table {
+                align,
+                head,
+                rows,
+                bare,
+            } => {
                 if head.is_empty() {
                     continue;
                 }
@@ -107,6 +112,7 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                     head: head.into_iter().map(row).collect(),
                     rows: rows.into_iter().map(row).collect(),
                     align,
+                    bare,
                 }
             }
             BlockKind::Rule => BlockKind::Rule,

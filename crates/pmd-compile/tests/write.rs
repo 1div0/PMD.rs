@@ -121,6 +121,7 @@ fn white_space_that_would_be_lost_is_written_by_its_number() {
         line: 0,
         attrs: Attrs::default(),
         written: None,
+        bare: false,
         cells: vec![Cell {
             content: vec![text(" a ")],
             plain: false,
@@ -131,6 +132,7 @@ fn white_space_that_would_be_lost_is_written_by_its_number() {
         align: vec![Align::None],
         head: vec![row],
         rows: Vec::new(),
+        bare: false,
     };
     assert_eq!(body(&[block(table)]).unwrap(), "| &#32;a&#32; |\n|---|");
 }
@@ -328,6 +330,7 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
         line: 0,
         attrs,
         written: None,
+        bare: false,
         cells,
     };
     let named = Attrs {
@@ -359,9 +362,29 @@ fn a_table_keeps_its_pipes_and_its_attributes() {
             ],
             named,
         )],
+        bare: false,
     });
     let expected = "| a\\|b |  | c | < |\n|:--|--:|:-:|---|\n| [x](https://x.test/a\\|b) | 1 | **2** | {k=v} | {#total .sum is=\"a + b\"}";
     assert_eq!(body(&[table]).unwrap(), expected);
+}
+
+#[test]
+fn a_line_that_would_be_a_delimiter_row_is_escaped() {
+    // Under a line with as many cells, it would make a table of the two.
+    for (line, expected) in [
+        ("-|-", r"\-|-"),
+        ("--- | :-:", r"\--- | :-:"),
+        (":-|-", r"\:-|-"),
+        ("|-|-|", r"\|-|-|"),
+        ("a | b", "a | b"),
+        (":-:", ":-:"),
+    ] {
+        let content = vec![text("a | b"), Inline::SoftBreak, text(line)];
+        let block = paragraph(content);
+        let expected = format!("a | b\n{expected}");
+        assert_eq!(body(std::slice::from_ref(&block)).unwrap(), expected);
+        assert_eq!(read(&expected), bare(&[block]), "{expected}");
+    }
 }
 
 #[test]
@@ -755,6 +778,7 @@ impl Dice {
                     line: 0,
                     attrs: Attrs::default(),
                     written: None,
+                    bare: false,
                     cells: (0..columns)
                         .map(|_| Cell {
                             content: dice.inlines(2),
@@ -767,6 +791,7 @@ impl Dice {
                     align: (0..columns).map(|_| Align::None).collect(),
                     head: vec![row(self)],
                     rows: (0..self.roll(3)).map(|_| row(self)).collect(),
+                    bare: false,
                 }
             }
             5 => BlockKind::Quote(self.blocks(depth - 1)),
@@ -882,12 +907,14 @@ fn a_title_is_written_between_double_quotes_on_one_line() {
         line: 0,
         attrs: Attrs::default(),
         written: None,
+        bare: false,
         cells: vec![cell(vec![link("x:b", r"c | d \| e")])],
     };
     let table = BlockKind::Table {
         align: vec![Align::None],
         head: vec![row],
         rows: Vec::new(),
+        bare: false,
     };
     assert_eq!(
         body(&[block(table)]).unwrap(),
@@ -1004,6 +1031,7 @@ fn what_the_text_cannot_say_is_refused_with_its_cause() {
             line: 7,
             attrs: Attrs::default(),
             written: None,
+            bare: false,
             cells: vec![cell(vec![Inline::Code(code.to_string())])],
         };
         Block {
@@ -1012,6 +1040,7 @@ fn what_the_text_cannot_say_is_refused_with_its_cause() {
                 align: vec![Align::None],
                 head: vec![row],
                 rows: Vec::new(),
+                bare: false,
             },
         }
     };

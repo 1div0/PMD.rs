@@ -332,6 +332,9 @@ pub enum BlockKind {
         /// The header rows: those above the delimiter row. There is at least one.
         head: Vec<TableRow>,
         rows: Vec<TableRow>,
+        /// The delimiter row is written without a pipe at its start, at
+        /// its end, or at both. A document that has such a row is not valid.
+        bare: bool,
     },
     Rule,
     /// HTML as it is written, found where CommonMark finds an HTML block.
@@ -361,6 +364,9 @@ pub struct TableRow {
     /// none, or is without the cells the row has too many. A document that
     /// has such a row is not valid.
     pub written: Option<usize>,
+    /// The row is written without a pipe at its start, at its end, or at
+    /// both. A document that has such a row is not valid.
+    pub bare: bool,
 }
 
 /// One cell of a table row.

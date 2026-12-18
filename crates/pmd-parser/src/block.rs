@@ -327,9 +327,13 @@ impl<'a> Reader<'a> {
             return self.close_leaf();
         }
         if let Leaf::Table(rows) = &mut self.leaf {
+            // A table goes on to a blank line or to the start of another
+            // block: a line of text is a row of it, with a pipe or without.
             let (indent, row) = rest.indent();
-            if indent < 4 && row.text.starts_with('|') {
-                let text = row.text;
+            let text = row.text;
+            if indent < 4
+                && (text.starts_with('|') || matches!(start_of(text, false), Start::Paragraph))
+            {
                 rows.push(Line { no, text });
                 return Ok(());
             }
@@ -493,9 +497,9 @@ impl<'a> Reader<'a> {
     }
 
     /// Adds a line of text to the paragraph that is open, or opens one. A
-    /// delimiter row under rows that have as many cells as it has makes a
+    /// delimiter row under a line that has as many cells as it has makes a
     /// table of them, and what the paragraph has above them stays a
-    /// paragraph. With no such row above it, a delimiter row is a line of
+    /// paragraph. With no such line above it, a delimiter row is a line of
     /// the paragraph.
     fn text(&mut self, line: Line<'a>) {
         let Leaf::Paragraph(lines) = &mut self.leaf else {
@@ -503,41 +507,40 @@ impl<'a> Reader<'a> {
             return;
         };
         lines.push(line);
-        if !line.text.starts_with('|') {
+        if lines.len() < 2 || !may_delimit(line.text) {
             return;
         }
-        let Some(columns) = delimiter_row(line.text) else {
+        let Some((columns, _)) = delimiter_row(line.text) else {
             return;
         };
-        // The header rows are the rows straight above it that have its
-        // number of cells. Each row is looked at once: a delimiter row with
-        // no such row above it stops at the line before it, and one with
-        // such a row ends the paragraph.
-        let mut above = 0;
-        for line in lines.iter().rev().skip(1) {
+        // The line straight above it is a header row if it has a pipe and
+        // the delimiter row's number of cells.
+        let columns = columns.len();
+        let header = split_row(lines[lines.len() - 2].text);
+        if !header.pipes || header.cells.len() != columns {
+            return;
+        }
+        // So are the rows straight above that one that have a pipe at both
+        // ends and as many cells. Each row is looked at once: the first
+        // that is not one stops the search, and the table ends the
+        // paragraph.
+        let mut above = 1;
+        for line in lines.iter().rev().skip(2) {
             if !line.text.starts_with('|') {
                 break;
             }
-            match split_row(line.text) {
-                Some((cells, _)) if cells.len() == columns.len() => above += 1,
-                // Straight above the delimiter row, a line that does not end
-                // as a row does is taken, and is an error when the table is
-                // read.
-                None if above == 0 => {
-                    above = 1;
-                    break;
-                }
-                _ => break,
+            let row = split_row(line.text);
+            if row.bare || row.cells.len() != columns {
+                break;
             }
+            above += 1;
         }
-        if above > 0 {
-            let rows = lines.split_off(lines.len() - above - 1);
-            if !lines.is_empty() {
-                let lines = std::mem::take(lines);
-                self.paragraph(&lines);
-            }
-            self.leaf = Leaf::Table(rows);
+        let rows = lines.split_off(lines.len() - above - 1);
+        if !lines.is_empty() {
+            let lines = std::mem::take(lines);
+            self.paragraph(&lines);
         }
+        self.leaf = Leaf::Table(rows);
     }
 
     /// Adds a block to the innermost open block.
@@ -647,7 +650,7 @@ impl<'a> Reader<'a> {
                 // Read for its definitions alone, a body has a block where
                 // each table is, and what the block is makes no difference.
                 let kind = match self.named {
-                    Some(named) => parse_table(&rows, 0, named)?.0,
+                    Some(named) => parse_table(&rows, named),
                     None => BlockKind::Rule,
                 };
                 self.push(rows[0].no, kind);
@@ -941,48 +944,86 @@ fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
     None
 }
 
+/// A row of a table as it is written.
+struct Row<'a> {
+    /// Its cells, without the blanks around them.
+    cells: Vec<&'a str>,
+    /// The attribute block after its last pipe.
+    attrs: Attrs,
+    /// Whether it has a pipe that ends a cell or starts the row.
+    pipes: bool,
+    /// Whether it is without a pipe at its start, at its end, or at both.
+    bare: bool,
+}
+
 /// Splits `| a | b |` into trimmed cells. `\|` does not split. An attribute
-/// block may follow the last pipe.
+/// block may follow the last pipe. The pipe at the start and the pipe at the
+/// end may be missing, as in GitHub Flavored Markdown: what is before the
+/// first pipe is then a cell, and so is what is after the last.
 ///
 /// A block is tried only after a pipe, and a failed try stops at the first
 /// thing that is not attribute syntax, which is no later than the next pipe
 /// outside a quoted value. So the tries on one line add up to its length.
-fn split_row(t: &str) -> Option<(Vec<&str>, Attrs)> {
-    let t = t.trim_end_matches(BLANKS);
+fn split_row(t: &str) -> Row<'_> {
+    let t = t.trim_matches(BLANKS);
     let b = t.as_bytes();
-    if b.len() < 2 || b[0] != b'|' {
-        return None;
-    }
+    let opened = b.first() == Some(&b'|');
     let mut cells = Vec::new();
-    let mut start = 1;
-    let mut i = 1;
+    let mut start = usize::from(opened);
+    let mut pipes = opened;
+    let mut i = start;
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
             b'|' => {
                 cells.push(t[start..i].trim_matches(BLANKS));
+                pipes = true;
                 start = i + 1;
                 i += 1;
                 let rest = t[start..].trim_start_matches(BLANKS);
                 if rest.starts_with('{')
                     && let Some(attrs) = parse_attrs(rest)
                 {
-                    return Some((cells, attrs));
+                    return Row {
+                        cells,
+                        attrs,
+                        pipes,
+                        bare: !opened,
+                    };
                 }
             }
             _ => i += 1,
         }
     }
-    (start == b.len()).then_some((cells, Attrs::default()))
+    // What is after the last pipe is a cell that no pipe ends.
+    let closed = start >= b.len();
+    if !closed {
+        cells.push(t[start..].trim_start_matches(BLANKS));
+    }
+    Row {
+        cells,
+        attrs: Attrs::default(),
+        pipes,
+        bare: !(opened && closed && b.len() > 1),
+    }
 }
 
-/// Parses `|:---|---:|` into column alignments.
-fn delimiter_row(t: &str) -> Option<Vec<Align>> {
-    let (cells, attrs) = split_row(t)?;
-    if attrs != Attrs::default() {
+/// Whether a line has the characters of a delimiter row and no other, a
+/// pipe among them. Most lines of text are told apart at their first letter.
+fn may_delimit(t: &str) -> bool {
+    let of_one = |b: u8| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t');
+    t.bytes().all(of_one) && t.contains('|')
+}
+
+/// Parses `|:---|---:|` into column alignments, and whether the row is
+/// without a pipe at its start, at its end, or at both. It has a pipe.
+fn delimiter_row(t: &str) -> Option<(Vec<Align>, bool)> {
+    let row = split_row(t);
+    if !row.pipes || row.cells.is_empty() || row.attrs != Attrs::default() {
         return None;
     }
-    cells
+    let align: Option<Vec<Align>> = row
+        .cells
         .iter()
         .map(|cell| {
             let left = cell.starts_with(':');
@@ -998,7 +1039,8 @@ fn delimiter_row(t: &str) -> Option<Vec<Align>> {
                 (false, false) => Align::None,
             })
         })
-        .collect()
+        .collect();
+    Some((align?, row.bare))
 }
 
 fn cell(text: &str, named: &Definitions) -> Cell {
@@ -1048,22 +1090,16 @@ fn join_cells(block: &mut Block) {
     }
 }
 
-fn parse_table(
-    lines: &[Line<'_>],
-    start: usize,
-    named: &Definitions,
-) -> Result<(BlockKind, usize), Error> {
-    fn bad(line: usize, message: String) -> Error {
-        Error::new(line, "bad-table", message)
-    }
+/// Reads the rows of a table, which are its header rows, its delimiter row
+/// and the rows below it.
+fn parse_table(lines: &[Line<'_>], named: &Definitions) -> BlockKind {
     // A row has one cell for each column: a row that is written with fewer
     // has empty cells after them, and one with more is without the cells
     // that have no column. The cells that are left out are not read.
-    let row = |l: Line<'_>, columns: Option<usize>| -> Result<TableRow, Error> {
-        let (cells, attrs) = split_row(l.text).ok_or_else(|| {
-            let message = "a table row starts with `|`, and ends with `|` or with an attribute block after it";
-            bad(l.no, message.to_string())
-        })?;
+    let row = |l: Line<'_>, columns: Option<usize>| -> TableRow {
+        let Row {
+            cells, attrs, bare, ..
+        } = split_row(l.text);
         let written = cells.len();
         let columns = columns.unwrap_or(written);
         let mut cells: Vec<Cell> = cells
@@ -1072,32 +1108,37 @@ fn parse_table(
             .map(|text| cell(text, named))
             .collect();
         cells.resize_with(columns, || cell("", named));
-        Ok(TableRow {
+        TableRow {
             line: l.no,
             attrs,
             cells,
             written: (written != columns).then_some(written),
-        })
+            bare,
+        }
     };
 
     // The first delimiter row after the first row ends the header rows,
     // which have its number of cells: the rows were taken so.
     let mut head = Vec::new();
-    let mut j = start;
-    let align = loop {
-        match delimiter_row(lines[j].text) {
-            Some(align) if j > start => break align,
-            _ => head.push(row(lines[j], None)?),
+    let mut rest = lines.iter();
+    let mut found = None;
+    for line in rest.by_ref() {
+        match delimiter_row(line.text) {
+            Some(delimiter) if !head.is_empty() => {
+                found = Some(delimiter);
+                break;
+            }
+            _ => head.push(row(*line, None)),
         }
-        j += 1;
-    };
-    let mut rows = Vec::new();
-    j += 1;
-    while j < lines.len() && lines[j].text.starts_with('|') {
-        rows.push(row(lines[j], Some(align.len()))?);
-        j += 1;
     }
-    Ok((BlockKind::Table { align, head, rows }, j))
+    let (align, bare) = found.unwrap_or_default();
+    let rows = rest.map(|line| row(*line, Some(align.len()))).collect();
+    BlockKind::Table {
+        align,
+        head,
+        rows,
+        bare,
+    }
 }
 
 #[cfg(test)]
@@ -1957,8 +1998,12 @@ mod tests {
 
     #[test]
     fn tables() {
-        let blocks = kinds("| a | b | c | d |\n|---|:--|--:|:-:|\n| 1 | x \\| y | `z` |  |\ntext");
-        let BlockKind::Table { align, head, rows } = &blocks[0] else {
+        let blocks =
+            kinds("| a | b | c | d |\n|---|:--|--:|:-:|\n| 1 | x \\| y | `z` |  |\n\ntext");
+        let BlockKind::Table {
+            align, head, rows, ..
+        } = &blocks[0]
+        else {
             panic!("{blocks:?}")
         };
         assert_eq!(
@@ -2039,8 +2084,16 @@ mod tests {
         // The delimiter row has none, and a block needs a pipe before it.
         let blocks = kinds("| a |\n|---| {.x}\n");
         assert!(matches!(blocks[0], BlockKind::Paragraph(_)));
-        assert_eq!(code_of("| a |\n|---|\n| 1 | {.x} y"), ("bad-table", 3));
-        assert_eq!(code_of("| a |\n|---|\n| 1 | {.x"), ("bad-table", 3));
+        // One that something follows, or that does not end, is a cell.
+        for (row, cell) in [("| 1 | {.x} y", "{.x} y"), ("| 1 | {.x", "{.x")] {
+            let blocks = kinds(&format!("| a | b |\n|---|---|\n{row}"));
+            let BlockKind::Table { rows, .. } = &blocks[0] else {
+                panic!("{blocks:?}")
+            };
+            assert_eq!(rows[0].attrs, Attrs::default());
+            assert_eq!(rows[0].cells[1].content, [t(cell)]);
+            assert!(rows[0].bare);
+        }
     }
 
     #[test]
@@ -2061,9 +2114,11 @@ mod tests {
         assert!(matches!(&blocks[0], BlockKind::Table { head, rows, .. }
             if head.len() == 1 && rows.is_empty()));
 
-        // A line with no pipe at its end is an error straight above the
+        // A line with no pipe at its end is a header row straight above the
         // delimiter row, and a line of text above a header row.
-        assert_eq!(code_of("| a |\n| c\n|---|\n"), ("bad-table", 2));
+        let blocks = kinds("| a |\n| c\n|---|\n");
+        assert!(matches!(&blocks[0], BlockKind::Table { head, .. }
+            if head.len() == 2 && !head[0].bare && head[1].bare));
         let blocks = kinds("| a\n| c |\n|---|\n");
         assert_eq!(blocks[0], para("| a"));
         assert!(matches!(&blocks[1], BlockKind::Table { head, .. } if head.len() == 1));
@@ -2079,9 +2134,9 @@ mod tests {
         let table = |src: &str| {
             let blocks = kinds(src);
             let found = blocks.iter().find_map(|block| match block {
-                BlockKind::Table { align, head, rows } => {
-                    Some((align.len(), head.len(), rows.len()))
-                }
+                BlockKind::Table {
+                    align, head, rows, ..
+                } => Some((align.len(), head.len(), rows.len())),
                 _ => None,
             });
             (blocks.len(), found)
@@ -2145,6 +2200,105 @@ mod tests {
     }
 
     #[test]
+    fn a_row_needs_no_pipe_at_its_start_or_at_its_end() {
+        let table = |src: &str| -> (bool, Vec<TableRow>, Vec<TableRow>) {
+            match kinds(src).swap_remove(0) {
+                BlockKind::Table {
+                    head, rows, bare, ..
+                } => (bare, head, rows),
+                other => panic!("{other:?}"),
+            }
+        };
+        let cells = |row: &TableRow| -> Vec<String> {
+            let text = |cell: &Cell| cell.text().unwrap_or("?").to_string();
+            row.cells.iter().map(text).collect()
+        };
+        // What is before the first pipe is a cell, and so is what is after
+        // the last.
+        let (bare, head, rows) = table("a | b\n--- | :-:\nc | d\n| e | f\ng | h |\n| i | j |");
+        assert!(bare && head[0].bare);
+        assert_eq!(cells(&head[0]), ["a", "b"]);
+        let read: Vec<_> = rows.iter().map(|row| (cells(row), row.bare)).collect();
+        let row = |a: &str, b: &str, bare: bool| (vec![a.to_string(), b.to_string()], bare);
+        assert_eq!(
+            read,
+            [
+                row("c", "d", true),
+                row("e", "f", true),
+                row("g", "h", true),
+                row("i", "j", false)
+            ]
+        );
+        // The delimiter row may be without either, and the rows have both.
+        for delimiter in ["-|-", "|-|-", "-|-|", " -|- "] {
+            let (bare, head, rows) = table(&format!("| a | b |\n{delimiter}\n| c | d |"));
+            assert!(bare && !head[0].bare && !rows[0].bare, "{delimiter}");
+        }
+        // A table has one column with one pipe.
+        let (bare, head, _) = table("a|\n-|");
+        assert!(bare && head[0].bare && head[0].cells.len() == 1);
+        // An attribute block is after the last pipe, whatever the row
+        // starts with.
+        let (_, _, rows) = table("| a | b |\n|---|---|\nc | d | {#k}");
+        assert_eq!(rows[0].attrs.id.as_deref(), Some("k"));
+        assert_eq!((cells(&rows[0]), rows[0].bare), row("c", "d", true));
+
+        // The header row and the delimiter row have a pipe.
+        assert!(matches!(kinds("a\n|-|")[0], BlockKind::Paragraph(_)));
+        assert!(matches!(
+            kinds("a | b\n---")[0],
+            BlockKind::Heading { level: 2, .. }
+        ));
+        // A line that starts a list is no delimiter row.
+        assert!(matches!(kinds("a | b\n- | -")[1], BlockKind::List { .. }));
+        // What is above the header row is a paragraph.
+        let blocks = kinds("text\na | b\n-|-");
+        assert_eq!(blocks[0], para("text"));
+        assert!(matches!(blocks[1], BlockKind::Table { .. }));
+    }
+
+    #[test]
+    fn a_table_goes_on_to_a_blank_line_or_to_another_block() {
+        let rows = |src: &str| -> (usize, Vec<TableRow>) {
+            let mut blocks = kinds(src);
+            match blocks.swap_remove(0) {
+                BlockKind::Table { rows, .. } => (blocks.len(), rows),
+                other => panic!("{other:?}"),
+            }
+        };
+        // A line with no pipe is a row of one cell.
+        let (after, read) = rows("| a | b |\n|---|---|\nbar\n===\n   [x]: /u\n|\n\ntext");
+        assert_eq!(after, 1);
+        let texts: Vec<_> = read.iter().map(|row| row.cells[0].text()).collect();
+        assert_eq!(texts, [Some("bar"), Some("==="), Some("[x]: /u"), Some("")]);
+        assert!(read.iter().all(|row| row.bare));
+        let written: Vec<_> = read.iter().map(|row| row.written).collect();
+        assert_eq!(written, [Some(1), Some(1), Some(1), Some(0)]);
+        // What starts a block ends the table, and so does a line that is
+        // indented as code is.
+        for line in [
+            "# h",
+            "> q",
+            "- x",
+            "2. x",
+            "***",
+            "```",
+            ":: page-break",
+            "    code",
+        ] {
+            let (after, read) = rows(&format!("| a |\n|---|\n| 1 |\n{line}"));
+            assert_eq!((after, read.len()), (1, 1), "{line}");
+        }
+        // In a directive, the line that closes it does.
+        let blocks = kinds("::: table\n| a |\n|---|\n| 1 |\n:::");
+        assert!(matches!(&blocks[0], BlockKind::Directive { children, .. }
+            if children.len() == 1));
+        // A line that has not the marks of what holds the table is not of it.
+        let blocks = kinds("> | a |\n> |---|\nlazy");
+        assert_eq!(blocks[1], para("lazy"));
+    }
+
+    #[test]
     fn many_lines_of_pipes_with_no_delimiter_row_are_read_once() {
         let started = std::time::Instant::now();
         let src = "| a |\n".repeat(200_000);
@@ -2154,6 +2308,13 @@ mod tests {
         let src = "| a | b |\n|---|\n".repeat(100_000);
         assert_eq!(kinds(&src).len(), 1);
         let src = format!("{}|---|---|\n", "| a |\n".repeat(200_000));
+        assert_eq!(kinds(&src).len(), 1);
+        // The same without the pipes at the ends, and with rows of a table.
+        let src = "a | b\n-|\n".repeat(100_000);
+        assert_eq!(kinds(&src).len(), 1);
+        let src = format!("{}-|-\n", "a\n".repeat(200_000));
+        assert_eq!(kinds(&src).len(), 1);
+        let src = format!("a | b\n-|-\n{}", "c | d | e\nf\n".repeat(100_000));
         assert_eq!(kinds(&src).len(), 1);
         assert!(started.elapsed().as_secs() < 5);
     }
@@ -2206,7 +2367,7 @@ mod tests {
         for piece in ["| {a=\"", "| {.a ", "| {a=\"x\" ", "| {"] {
             let row = piece.repeat(20_000);
             let src = format!("| a |\n|---|\n{row}\n");
-            assert_eq!(parse_body(&src, 1).unwrap_err().code, "bad-table");
+            assert_eq!(kinds(&src).len(), 1);
         }
         assert!(started.elapsed().as_secs() < 5);
     }
@@ -2243,7 +2404,6 @@ mod tests {
         assert_eq!(code_of("text\n\n::: {\ntext"), ("bad-directive", 3));
         assert_eq!(code_of("text\n\n:::"), ("bad-directive", 3));
         assert_eq!(code_of("::: Not Valid"), ("bad-directive", 1));
-        assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));
         assert_eq!(code_of(&"> ".repeat(40)).0, "too-deep");
     }
 

@@ -410,6 +410,7 @@ impl<'a> Reader<'a> {
                         attrs: Attrs::default(),
                         cells,
                         written: None,
+                        bare: false,
                     };
                     if header {
                         head.push(row);
@@ -422,6 +423,7 @@ impl<'a> Reader<'a> {
                     align: align.collect(),
                     head,
                     rows,
+                    bare: false,
                 }
             }
             Tag::FootnoteDefinition(label) => {
