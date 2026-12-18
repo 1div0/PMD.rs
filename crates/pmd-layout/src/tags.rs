@@ -74,6 +74,7 @@ fn said<'d>(inlines: &'d [Inline], found: &mut VecDeque<&'d str>) {
             Inline::Image { alt, .. } => found.push_back(alt),
             Inline::Emph(content)
             | Inline::Strong(content)
+            | Inline::Strike(content)
             | Inline::Link { content, .. }
             | Inline::Directive { content, .. } => said(content, found),
             _ => {}

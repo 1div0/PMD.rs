@@ -102,7 +102,13 @@ fn reader(markdown: &str, options: Options) -> String {
                 | Event::SoftBreak
                 | Event::HardBreak
                 | Event::InlineHtml(_)
-                | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Link { .. } | Tag::Image { .. })
+                | Event::Start(
+                    Tag::Emphasis
+                        | Tag::Strong
+                        | Tag::Strikethrough
+                        | Tag::Link { .. }
+                        | Tag::Image { .. }
+                )
         );
         let block = matches!(
             &event,
@@ -186,6 +192,7 @@ fn reader(markdown: &str, options: Options) -> String {
                     Tag::TableCell => out.push_str("cell[ "),
                     Tag::Emphasis => out.push_str("em[ "),
                     Tag::Strong => out.push_str("strong[ "),
+                    Tag::Strikethrough => out.push_str("del[ "),
                     // The reader gives an e-mail address as it is written, and
                     // CommonMark gives the link to it a target with `mailto:`.
                     Tag::Link {
@@ -316,6 +323,7 @@ fn inlines(content: &[Inline]) -> String {
                     Inline::Strong(content) => {
                         write!(out, "strong[ {}] ", inlines(content)).unwrap();
                     }
+                    Inline::Strike(content) => write!(out, "del[ {}] ", inlines(content)).unwrap(),
                     Inline::Link {
                         target,
                         title,
@@ -560,8 +568,8 @@ fn of_pieces(dice: &mut Dice) -> String {
 const MARKS: &[&str] = &[
     "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":", "::",
     "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ", "12.", "-", "---",
-    "<", "^", "_", "__", "~~", "é", "\u{a0}", "\t", "=", "\"", ".", "&", "&amp;", "&#32;", "&#9;",
-    "&nbsp;", "&#10;", "1;", ";", "  ", "x:y", "](x:y)",
+    "<", "^", "_", "__", "~~", "~", "é", "\u{a0}", "\t", "=", "\"", ".", "&", "&amp;", "&#32;",
+    "&#9;", "&nbsp;", "&#10;", "1;", ";", "  ", "x:y", "](x:y)",
 ];
 
 /// A body of a few lines, each made up of some of the marks.
@@ -918,6 +926,92 @@ fn a_table_row_is_read_as_github_flavored_markdown_reads_it() {
          cells, {bare} with a row without one of its two pipes, {text} with a delimiter row \
          that is text, {heads} left out for their header rows, and {apart} header rows given \
          a blank line above them"
+    );
+}
+
+/// What a line of a body with struck text is made of: runs of tildes, the
+/// marks of emphasis, of code and of links, words and punctuation.
+const TILDES: [&str; 30] = [
+    "a", "b", "word", "2", " ", " ", " ", "~", "~", "~", "~~", "~~", "~~~", "*", "**", "_", "`",
+    "\\", ".", "!", "(", ")", "[", "]", "](x:y)", "é", "\u{a0}", "&amp;", "<b>", "-",
+];
+
+/// A body of one line made up of some of those.
+fn of_tildes(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for _ in 0..2 + dice.roll(9) {
+        body.push_str(TILDES[dice.roll(TILDES.len())]);
+    }
+    body.push('\n');
+    body
+}
+
+/// Whether the reader that this compares with is known to read the tildes
+/// of a line in another way than GitHub Flavored Markdown does. One tilde
+/// between two characters of a word opens and closes nothing there, two
+/// tildes after a word open before punctuation, and a run that closes
+/// nothing hides the runs of the other length that are before it, so a
+/// line with runs of both lengths is left out. A run after a tilde that a
+/// backslash makes text closes there, as if the two were one run.
+fn read_apart(body: &str) -> bool {
+    let chars: Vec<char> = body.chars().collect();
+    let (mut ones, mut twos) = (false, false);
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] != '~' {
+            // A tilde after a backslash is in no run, and that reader takes
+            // a run after it to go on from it.
+            if chars[at] == '\\' && chars.get(at + 1) == Some(&'~') {
+                if chars.get(at + 2) == Some(&'~') {
+                    return true;
+                }
+                at += 1;
+            }
+            at += 1;
+            continue;
+        }
+        let run = chars[at..].iter().take_while(|&&c| c == '~').count();
+        let before = at.checked_sub(1).map(|k| chars[k]);
+        let after = chars.get(at + run).copied();
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let mark = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+        match run {
+            1 if word(before) && word(after) => return true,
+            2 if word(before) && mark(after) => return true,
+            1 => ones = true,
+            2 => twos = true,
+            _ => {}
+        }
+        at += run;
+    }
+    ones && twos
+}
+
+#[test]
+fn struck_text_is_read_as_github_flavored_markdown_reads_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut same, mut struck, mut apart) = (0, 0, 0);
+    for _ in 0..60_000 {
+        let body = of_tildes(&mut dice);
+        if read_apart(&body) {
+            apart += 1;
+            continue;
+        }
+        let whole = file(&body);
+        let document = parse(&whole).unwrap();
+        let ours = outline(&document.body);
+        assert_eq!(
+            ours,
+            reader(&body, Options::ENABLE_STRIKETHROUGH),
+            "{body:?}"
+        );
+        same += 1;
+        struck += usize::from(ours.contains("del["));
+    }
+    // Enough of the lines hold struck text for this to say something.
+    assert!(
+        same > 50_000 && struck > 2_000,
+        "{same} lines read the same, {struck} with struck text, {apart} left out"
     );
 }
 

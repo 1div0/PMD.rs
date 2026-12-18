@@ -1067,6 +1067,7 @@ fn pipes_in_code(content: &mut [Inline]) {
             Inline::Code(code) => *code = code.replace("\\|", "|"),
             Inline::Emph(content)
             | Inline::Strong(content)
+            | Inline::Strike(content)
             | Inline::Link { content, .. }
             | Inline::Directive { content, .. } => pipes_in_code(content),
             _ => {}

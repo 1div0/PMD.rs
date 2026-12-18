@@ -216,6 +216,10 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str("\"strong\",\"content\":");
             inlines(s, content);
         }
+        Inline::Strike(content) => {
+            s.push_str("\"strike\",\"content\":");
+            inlines(s, content);
+        }
         Inline::Code(text) => {
             s.push_str("\"code\",\"text\":");
             string(s, text);

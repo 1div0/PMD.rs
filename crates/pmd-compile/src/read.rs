@@ -39,6 +39,7 @@ pub(crate) fn read(source: &str) -> Markdown {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_GFM;
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
@@ -511,6 +512,11 @@ impl<'a> Reader<'a> {
                     self.end();
                     out.push(Inline::Strong(content));
                 }
+                Event::Start(Tag::Strikethrough) => {
+                    let content = self.inlines();
+                    self.end();
+                    out.push(Inline::Strike(content));
+                }
                 Event::Start(Tag::Link {
                     link_type,
                     dest_url,
@@ -649,6 +655,7 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
             Inline::Text(text) | Inline::Code(text) | Inline::Html(text) => out.push_str(text),
             Inline::Emph(content)
             | Inline::Strong(content)
+            | Inline::Strike(content)
             | Inline::Link { content, .. }
             | Inline::Directive { content, .. } => out.push_str(&plain(content)),
             Inline::Image { alt, .. } => out.push_str(alt),

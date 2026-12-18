@@ -79,9 +79,10 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                     add(&attrs.id, line, ids, errors);
                     inline_ids(content, line, ids, errors);
                 }
-                Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
-                    inline_ids(content, line, ids, errors)
-                }
+                Inline::Emph(content)
+                | Inline::Strong(content)
+                | Inline::Strike(content)
+                | Inline::Link { content, .. } => inline_ids(content, line, ids, errors),
                 _ => {}
             }
         }
@@ -294,7 +295,9 @@ impl<'d> Checker<'d, '_> {
     fn inlines(&mut self, inlines: &'d [Inline], line: usize) {
         for inline in inlines {
             match inline {
-                Inline::Emph(content) | Inline::Strong(content) => self.inlines(content, line),
+                Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                    self.inlines(content, line)
+                }
                 Inline::Directive {
                     name,
                     attrs,

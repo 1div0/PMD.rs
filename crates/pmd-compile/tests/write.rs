@@ -167,8 +167,8 @@ fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
         ("1.\tno item", "1\\.\tno item"),
         ("| no | table |", r"\| no | table |"),
         (":: note", r"\:: note"),
-        ("~~~ no code", r"\~~~ no code"),
-        ("~~ no code", "~~ no code"),
+        ("~~~ no code", r"\~\~\~ no code"),
+        ("~~ no code", r"\~\~ no code"),
         ("%PMD:end", r"\%PMD:end"),
     ] {
         assert_eq!(written(vec![text(line)]), expected);
@@ -696,8 +696,8 @@ impl Dice {
         const PIECES: &[&str] = &[
             "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":",
             "::", ":::", "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ",
-            "12.", "-", "---", "%PMD:", "<", "^", "_", "~~", "é", "\u{a0}", "\t", "=", "\"", ".",
-            "&", "&amp;", "&#", "1;", ";",
+            "12.", "-", "---", "%PMD:", "<", "^", "_", "~~", "~", "é", "\u{a0}", "\t", "=", "\"",
+            ".", "&", "&amp;", "&#", "1;", ";",
         ];
         let count = 1 + self.roll(6);
         (0..count).map(|_| self.pick(PIECES)).collect()
@@ -730,7 +730,7 @@ impl Dice {
     fn inlines(&mut self, depth: usize) -> Vec<Inline> {
         let mut out = Vec::new();
         for _ in 0..self.roll(5) {
-            let kinds = if depth == 0 { 4 } else { 11 };
+            let kinds = if depth == 0 { 4 } else { 13 };
             let inline = match self.roll(kinds) {
                 0 | 1 => Inline::Text(self.text()),
                 2 => Inline::Code(self.text()),
@@ -743,7 +743,8 @@ impl Dice {
                         _ => Inline::Strong(content),
                     }
                 }
-                9 => Inline::Link {
+                9 | 10 => Inline::Strike(self.inlines(depth - 1)),
+                11 => Inline::Link {
                     target: format!("https://x.test/{}", self.text()),
                     title: self.title(),
                     content: self.inlines(depth - 1),
@@ -829,9 +830,10 @@ fn beyond_words(blocks: &[Block]) -> bool {
     fn piped(inlines: &[Inline]) -> bool {
         inlines.iter().any(|inline| match inline {
             Inline::Code(text) => text.replace("\\\\", "").contains("\\|"),
-            Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
-                piped(content)
-            }
+            Inline::Emph(content)
+            | Inline::Strong(content)
+            | Inline::Strike(content)
+            | Inline::Link { content, .. } => piped(content),
             _ => false,
         })
     }
@@ -851,7 +853,7 @@ fn beyond_words(blocks: &[Block]) -> bool {
 #[test]
 fn any_tidy_tree_is_written_as_it_is_read() {
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
-    let (mut written, mut nested, mut beside) = (0, 0, 0);
+    let (mut written, mut nested, mut beside, mut struck) = (0, 0, 0, 0);
     for round in 0..4000 {
         let blocks = tidy(dice.blocks(2));
         if beyond_words(&blocks) {
@@ -871,16 +873,20 @@ fn any_tidy_tree_is_written_as_it_is_read() {
             // word there. The made-up text is mostly punctuation, so this
             // is far more common here than in a document.
             Err(refused) if refused.reason.starts_with("emphasis starts or ends") => beside += 1,
+            // The same of struck text and its tildes.
+            Err(refused) if refused.reason.starts_with("struck text starts or ends") => {
+                struck += 1;
+            }
             Err(refused) => panic!("round {round}: {}\n{blocks:#?}", refused.reason),
         }
     }
     assert!(
-        written > 3300,
-        "{written} written, {nested} nested, {beside} beside a word"
+        written > 2900,
+        "{written} written, {nested} nested, {beside} beside a word, {struck} struck beside one"
     );
     assert!(
-        nested < 10 && beside < 700,
-        "{nested} nested, {beside} beside a word"
+        nested < 10 && beside < 700 && struck < 350,
+        "{nested} nested, {beside} beside a word, {struck} struck beside one"
     );
 }
 

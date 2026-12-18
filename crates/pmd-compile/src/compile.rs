@@ -558,6 +558,9 @@ impl Targets<'_, '_> {
                 Inline::Strong(content) => {
                     out.push(Inline::Strong(self.inlines(content, line, cell)?));
                 }
+                Inline::Strike(content) => {
+                    out.push(Inline::Strike(self.inlines(content, line, cell)?));
+                }
                 Inline::Directive {
                     name,
                     attrs,

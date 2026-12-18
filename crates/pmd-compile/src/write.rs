@@ -154,6 +154,7 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
                 || match inline {
                     Inline::Emph(content)
                     | Inline::Strong(content)
+                    | Inline::Strike(content)
                     | Inline::Link { content, .. }
                     | Inline::Directive { content, .. } => any(content, is),
                     _ => false,
@@ -172,61 +173,84 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
         _ => false,
     };
     // Asterisks open nothing between a word and punctuation, and close
-    // nothing between punctuation and a word. A link, a code span and the
-    // like start and end with punctuation.
-    fn stuck(inlines: &[Inline], before: Option<char>, after: Option<char>) -> bool {
+    // nothing between punctuation and a word, and neither do tildes. A
+    // link, a code span and the like start and end with punctuation.
+    // `inside` is the mark of what holds the inlines, which the first and
+    // the last of them touch: an asterisk, a tilde, or neither. `tildes`
+    // says which is looked for: struck text, or emphasis.
+    fn stuck(
+        inlines: &[Inline],
+        before: Option<char>,
+        after: Option<char>,
+        inside: Option<char>,
+        tildes: bool,
+    ) -> bool {
         // The character that an inline starts with as it is written, or
-        // the one that it ends with. Where it is a mark, any mark will do.
-        fn edge(inline: &Inline, last: bool) -> Option<char> {
+        // the one that it ends with, beside a mark of emphasis or beside
+        // one of struck text. A mark of its own kind is part of the run,
+        // and what it holds is beside it. Any other mark will do as a mark.
+        fn edge(inline: &Inline, last: bool, tildes: bool) -> Option<char> {
+            let within = |content: &[Inline]| {
+                let inline = if last {
+                    content.last()
+                } else {
+                    content.first()
+                };
+                inline.and_then(|inline| edge(inline, last, tildes))
+            };
             match inline {
                 Inline::Text(text) if last => text.chars().next_back(),
                 Inline::Text(text) => text.chars().next(),
-                Inline::Emph(content) | Inline::Strong(content) => {
-                    let inline = if last {
-                        content.last()
-                    } else {
-                        content.first()
-                    };
-                    inline.and_then(|inline| edge(inline, last))
-                }
+                Inline::Emph(content) | Inline::Strong(content) if !tildes => within(content),
+                Inline::Strike(content) if tildes => within(content),
                 Inline::SoftBreak => Some('\n'),
                 Inline::HardBreak if last => Some('\n'),
                 _ => Some('*'),
             }
         }
         inlines.iter().enumerate().any(|(at, inline)| {
+            let struck = matches!(inline, Inline::Strike(_));
+            // What holds the inlines has a mark of another kind there.
+            let other = inside.filter(|mark| (*mark == '~') != struck);
             let before = match at.checked_sub(1) {
-                Some(at) => edge(&inlines[at], true),
-                None => before,
+                Some(at) => edge(&inlines[at], true, struck),
+                None => other.or(before),
             };
             let after = match inlines.get(at + 1) {
-                Some(next) => edge(next, false),
-                None => after,
+                Some(next) => edge(next, false, struck),
+                None => other.or(after),
             };
             match inline {
-                Inline::Emph(content) | Inline::Strong(content) => {
-                    !flanking('*', before, edge(inline, false)).0
-                        || !flanking('*', edge(inline, true), after).1
-                        || stuck(content, before, after)
+                Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                    let mark = if struck { '~' } else { '*' };
+                    struck == tildes
+                        && (!flanking('*', before, edge(inline, false, struck)).0
+                            || !flanking('*', edge(inline, true, struck), after).1)
+                        || stuck(content, before, after, Some(mark), tildes)
                 }
                 Inline::Link { content, .. } | Inline::Directive { content, .. } => {
-                    stuck(content, Some('['), Some(']'))
+                    stuck(content, Some('['), Some(']'), None, tildes)
                 }
                 _ => false,
             }
         })
     }
     let one = std::slice::from_ref(block);
-    let (mut pipe, mut nest, mut beside) = (false, false, false);
+    let (mut pipe, mut nest, mut beside, mut struck) = (false, false, false, false);
     runs(one, &mut |inlines, cell| {
         pipe |= cell && any(inlines, &piped);
         nest |= any(inlines, &nested);
-        beside |= stuck(inlines, None, None);
+        beside |= stuck(inlines, None, None, None, false);
+        struck |= stuck(inlines, None, None, None, true);
     });
     if pipe {
         "a code span in a table cell holds `\\|`, which a cell reads as a pipe alone".to_string()
     } else if beside {
         "emphasis starts or ends with punctuation and touches a word there, where asterisks \
+         open and close nothing"
+            .to_string()
+    } else if struck {
+        "struck text starts or ends with punctuation and touches a word there, where tildes \
          open and close nothing"
             .to_string()
     } else if nest {
@@ -279,9 +303,9 @@ fn marks_for(inlines: &[Inline]) -> Marks {
             .any(|two| emphasis(&two[0]) && emphasis(&two[1]))
             || inlines.iter().any(|inline| match inline {
                 Inline::Emph(content) | Inline::Strong(content) => within || meet(content, true),
-                Inline::Link { content, .. } | Inline::Directive { content, .. } => {
-                    meet(content, within)
-                }
+                Inline::Strike(content)
+                | Inline::Link { content, .. }
+                | Inline::Directive { content, .. } => meet(content, within),
                 _ => false,
             })
     }
@@ -629,6 +653,11 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends, held: &mu
                 let ends = (beside(index.checked_sub(1)), beside(Some(index + 1)));
                 escaped(out, text, place, link, ends);
             }
+            Inline::Strike(content) => {
+                out.push_str("~~");
+                run(out, content, place, Ends::Marks, held);
+                out.push_str("~~");
+            }
             Inline::Emph(content) | Inline::Strong(content) => {
                 let underscores = match (place.marks, touched) {
                     (Marks::Asterisks, _) => false,
@@ -730,7 +759,7 @@ fn escaped(out: &mut String, text: &str, place: Place, link: bool, ends: (Ends, 
             in_word = None;
         }
         let escape = match ch {
-            '\\' | '`' | '*' => true,
+            '\\' | '`' | '*' | '~' => true,
             // It is text where it can neither open emphasis nor close it. At
             // either end of the text, what is beside it is not known here.
             '_' => !*in_word.get_or_insert_with(|| {

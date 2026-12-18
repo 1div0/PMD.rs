@@ -141,12 +141,36 @@ fn text_that_pmd_would_read_as_markup_is_escaped() {
         ),
         ("a\\*b\\* \\[c\\](d) \\`e\\`", "a\\*b\\* [c\\](d) \\`e\\`"),
         // What PMD has no syntax for is the text it is.
-        ("~~a~~ $b$ H~2~O [^none]", "~~a~~ $b$ H~2~O [^none]"),
+        ("$b$ H^2^O [^none]", "$b$ H^2^O [^none]"),
         ("- [ ] a\n- [x] b", "- [ ] a\n- [x] b"),
     ];
     for (markdown, expected) in cases {
         assert_eq!(body(markdown), expected, "{markdown:?}");
     }
+}
+
+#[test]
+fn struck_text_is_written_between_two_tildes() {
+    let cases = [
+        ("Was ~~20~~ now ~15~.", "Was ~~20~~ now ~~15~~."),
+        ("~~*a* and `b`~~", "~~*a* and `b`~~"),
+        ("| a |\n|---|\n| ~~b~~ |", "| a |\n|---|\n| ~~b~~ |"),
+        // A tilde that strikes nothing is text, and is written as text.
+        ("a ~ b ~~~ c", r"a \~ b \~\~\~ c"),
+        (r"about \~5 and ~~~~", r"about \~5 and \~\~\~\~"),
+        // One tilde between two characters of a word strikes nothing for
+        // the reader of the Markdown.
+        ("H~2~O", r"H\~2\~O"),
+    ];
+    for (markdown, expected) in cases {
+        assert_eq!(body(markdown), expected, "{markdown:?}");
+        assert!(notes(markdown).is_empty(), "{markdown:?}");
+    }
+    // That reader lets two tildes open after a word and before punctuation,
+    // where they open nothing in PMD.
+    let stuck = compiled_with("a~~!b~~", None).unwrap_err();
+    assert_eq!(stuck.line, Some(1));
+    assert!(stuck.text.contains("struck text starts or ends"), "{stuck}");
 }
 
 #[test]

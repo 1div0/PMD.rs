@@ -319,7 +319,7 @@ fn plain(name: &str) -> Element<'_> {
 
 /// Section 3.1: a directive may not take the name of a built-in element.
 fn own_name(name: &str) -> Result<&str, Problem> {
-    const BUILT_IN: [&str; 24] = [
+    const BUILT_IN: [&str; 25] = [
         "body",
         "h1",
         "h2",
@@ -340,6 +340,7 @@ fn own_name(name: &str) -> Result<&str, Problem> {
         "hr",
         "em",
         "strong",
+        "del",
         "code",
         "a",
         "img",
@@ -887,6 +888,7 @@ impl<'a> Flow<'a> {
                 Inline::Code(_) => ("code", NO_ATTRS, &[]),
                 Inline::Emph(content) => ("em", NO_ATTRS, content),
                 Inline::Strong(content) => ("strong", NO_ATTRS, content),
+                Inline::Strike(content) => ("del", NO_ATTRS, content),
                 Inline::Link { content, .. } => ("a", NO_ATTRS, content),
                 Inline::Directive {
                     name,

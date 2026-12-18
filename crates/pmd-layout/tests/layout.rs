@@ -306,6 +306,54 @@ fn a_link_has_a_place_on_every_line_it_is_on() {
 }
 
 #[test]
+fn struck_text_has_a_line_through_it() {
+    let lines = |layout: &Layout| -> Vec<(i64, i64, i64, i64)> {
+        let rects = layout.pages[0].iter().filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => Some((*x, *y, *width, *height)),
+            _ => None,
+        });
+        rects.collect()
+    };
+    assert_eq!(lines(&lay("was twenty euros, now ten", "")), []);
+    let layout = lay("was ~~twenty euros~~, now ten", "");
+    let (twenty, euros, now) = (
+        run(&layout, "twenty"),
+        run(&layout, "euros"),
+        run(&layout, "now"),
+    );
+    // The line runs over the two words and the space between them, above
+    // the baseline and inside the height of the letters.
+    let found = lines(&layout);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found[0].0, twenty.x);
+    assert_eq!(found[1].0, found[0].0 + found[0].2);
+    assert_eq!(found[2].0, euros.x);
+    assert!(found[2].0 + found[2].2 < now.x);
+    for (_, y, _, height) in &found {
+        assert!(*height > 0 && y + height < twenty.baseline);
+        assert!(*y > twenty.baseline - twenty.size);
+    }
+    // A link in struck text has that line and its own, under the baseline.
+    let layout = lay("~~[a](https://example.org/)~~", "");
+    let a = run(&layout, "a");
+    let found = lines(&layout);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|line| line.0 == a.x));
+    assert!(found.iter().any(|line| line.1 >= a.baseline));
+    assert!(found.iter().any(|line| line.1 + line.3 < a.baseline));
+    // A rule can take the line away, or put it on any text.
+    assert_eq!(lines(&lay("~~a~~", "del { text-decoration: none; }")), []);
+    let found = lines(&lay("# a", "h1 { text-decoration: line-through; }"));
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
 fn a_pdf_has_the_links_of_its_pages() {
     let src = document(
         "# Top {#top}\n\nSee [the site](https://example.org/a) and [the top](#top).",

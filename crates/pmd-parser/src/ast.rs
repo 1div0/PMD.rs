@@ -161,7 +161,10 @@ fn block_fields<'d>(blocks: &'d [Block], found: &mut Vec<Field<'d>>) {
 fn inline_fields<'d>(inlines: &'d [Inline], found: &mut Vec<Field<'d>>) {
     for inline in inlines {
         match inline {
-            Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
+            Inline::Emph(content)
+            | Inline::Strong(content)
+            | Inline::Strike(content)
+            | Inline::Link { content, .. } => {
                 inline_fields(content, found);
             }
             Inline::Directive {
@@ -423,6 +426,8 @@ pub enum Inline {
     Text(String),
     Emph(Vec<Inline>),
     Strong(Vec<Inline>),
+    /// Struck text: `~~text~~` or `~text~`, as in GitHub Flavored Markdown.
+    Strike(Vec<Inline>),
     Code(String),
     Link {
         target: String,
