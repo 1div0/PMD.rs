@@ -694,6 +694,12 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends, held: &mu
                 title,
                 content,
             } => {
+                if let Some(address) = pointed(target, title, content) {
+                    out.push('<');
+                    out.push_str(address);
+                    out.push('>');
+                    continue;
+                }
                 out.push('[');
                 run(out, content, inside, Ends::Brackets, held);
                 out.push_str("](");
@@ -950,6 +956,40 @@ fn code(out: &mut String, text: &str) {
     out.push_str(text);
     out.push_str(pad);
     out.push_str(&ticks);
+}
+
+/// What is written between `<` and `>` for a link whose text is its
+/// address: the target, or an e-mail address whose target is the address
+/// after `mailto:`. It is `None` for a link with a title, and for an address
+/// with a character that is read in another way there than in a target.
+fn pointed<'a>(target: &'a str, title: &str, content: &[Inline]) -> Option<&'a str> {
+    let [Inline::Text(text)] = content else {
+        return None;
+    };
+    if !title.is_empty() {
+        return None;
+    }
+    let letter = |ch: char| ch.is_ascii_alphanumeric();
+    if text == target {
+        let (scheme, rest) = target.split_once(':')?;
+        let named = (2..=32).contains(&scheme.len())
+            && scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && scheme.chars().all(|ch| letter(ch) || "+.-".contains(ch));
+        let plain = |ch: char| ch.is_ascii_graphic() && !"<>\\&|`".contains(ch);
+        return (named && rest.chars().all(plain)).then_some(target);
+    }
+    let address = target
+        .strip_prefix("mailto:")
+        .filter(|address| address == text)?;
+    let (name, host) = address.split_once('@')?;
+    let part = |part: &str| {
+        (1..=63).contains(&part.len())
+            && part.starts_with(letter)
+            && part.ends_with(letter)
+            && part.chars().all(|ch| letter(ch) || ch == '-')
+    };
+    let named = !name.is_empty() && name.chars().all(|ch| letter(ch) || "._+-".contains(ch));
+    (named && host.split('.').all(part)).then_some(address)
 }
 
 /// The target of a link or of an image and its title, with a backslash

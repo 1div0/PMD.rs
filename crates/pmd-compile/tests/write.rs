@@ -178,6 +178,76 @@ fn the_start_of_a_line_is_escaped_where_it_would_start_a_block() {
 }
 
 #[test]
+fn a_link_whose_text_is_its_address_is_written_between_pointed_brackets() {
+    let link = |target: &str, title: &str, shown: &str| Inline::Link {
+        target: target.to_string(),
+        title: title.to_string(),
+        content: vec![text(shown)],
+    };
+    let address = "https://a.example/b_c?d=*e*#f";
+    for (inline, expected) in [
+        (link(address, "", address), format!("<{address}>")),
+        (
+            link("mailto:me@a.example", "", "me@a.example"),
+            "<me@a.example>".to_string(),
+        ),
+        (
+            link("mailto:me@a.example", "", "mailto:me@a.example"),
+            "<mailto:me@a.example>".to_string(),
+        ),
+        // A title has no place there, and neither has a target with a
+        // character that is read in another way than in parentheses, or an
+        // e-mail address that CommonMark does not read between them.
+        (
+            link("https://a.example", "t", "https://a.example"),
+            "[https://a.example](https://a.example \"t\")".to_string(),
+        ),
+        (
+            link("https://a.example/b c", "", "https://a.example/b c"),
+            "[https://a.example/b c](<https://a.example/b c>)".to_string(),
+        ),
+        (
+            link("https://a.example/é", "", "https://a.example/é"),
+            "[https://a.example/é](https://a.example/é)".to_string(),
+        ),
+        (
+            link("mailto:me@a_b.example", "", "me@a_b.example"),
+            "[me@a_b.example](mailto:me@a_b.example)".to_string(),
+        ),
+        (link("a:b", "", "a:b"), "[a:b](a:b)".to_string()),
+        (
+            link("https://a.example", "", "A"),
+            "[A](https://a.example)".to_string(),
+        ),
+    ] {
+        assert_eq!(written(vec![inline.clone()]), expected);
+        // In a line of text, at its start and in a cell of a table.
+        let line = vec![text("See "), inline.clone(), text(".")];
+        assert_eq!(written(line), format!("See {expected}."));
+        let cell = Cell {
+            content: vec![inline],
+            plain: false,
+            join: None,
+        };
+        let row = TableRow {
+            line: 0,
+            attrs: Attrs::default(),
+            written: None,
+            bare: false,
+            cells: vec![cell],
+        };
+        let table = BlockKind::Table {
+            align: vec![Align::None],
+            head: vec![row],
+            rows: Vec::new(),
+            bare: false,
+        };
+        let text = body(&[block(table)]).unwrap();
+        assert_eq!(text, format!("| {expected} |\n|---|"));
+    }
+}
+
+#[test]
 fn a_code_span_is_fenced_by_more_backticks_than_it_holds() {
     let code = |text: &str| written(vec![Inline::Code(text.to_string())]);
     assert_eq!(code("a"), "`a`");

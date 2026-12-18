@@ -95,10 +95,7 @@ fn the_loose_forms_of_markdown_are_written_in_the_one_form_of_pmd() {
             "[a][r] [r] [b](<https://x.test/a b> 'title')\n\n[r]: https://x.test/r",
             "[a](https://x.test/r) [r](https://x.test/r) [b](https://x.test/a%20b \"title\")",
         ),
-        (
-            "<https://x.test> <a@x.test>",
-            "[https://x.test](https://x.test) [a@x.test](mailto:a@x.test)",
-        ),
+        ("<https://x.test> <a@x.test>", "<https://x.test> <a@x.test>"),
         (
             "a | b\n-|:-:\n1 | 2 | 3\n4",
             "| a | b |\n|---|:-:|\n| 1 | 2 |\n| 4 |  |",
@@ -360,7 +357,7 @@ fn an_image_in_a_file_is_embedded() {
     let markdown = "text\n\n![Remote](https://x.test/a.png) ![](https://x.test/b.png)";
     assert_eq!(
         body(markdown),
-        "text\n\n[Remote](https://x.test/a.png) [https://x.test/b.png](https://x.test/b.png)"
+        "text\n\n[Remote](https://x.test/a.png) <https://x.test/b.png>"
     );
     assert_eq!(notes(markdown).len(), 2);
     let missing = compiled_with("text\n\n![x](missing.png)", None).unwrap_err();
