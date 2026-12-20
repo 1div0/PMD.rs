@@ -1153,6 +1153,24 @@ fn a_list_item_holds_blocks() {
 }
 
 #[test]
+fn a_list_item_that_holds_nothing_is_as_tall_as_a_line() {
+    let layout = lay("- one\n-\n- three\n- four", "");
+    let bullet = "\u{2022}";
+    assert_eq!(
+        texts(&layout),
+        [bullet, "one", bullet, bullet, "three", bullet, "four"]
+    );
+    let all = runs(&layout);
+    let baselines: Vec<i64> = [0, 2, 3, 5].iter().map(|&at| all[at].baseline).collect();
+    // The marker of the empty item is on a line of its own, and the items
+    // are as far from each other as the ones that hold a line of text.
+    let step = baselines[3] - baselines[2];
+    assert!(step > 0);
+    assert_eq!(baselines[1] - baselines[0], step);
+    assert_eq!(baselines[2] - baselines[1], step);
+}
+
+#[test]
 fn a_table_is_as_wide_as_its_columns_need() {
     let layout = lay(
         "| a | bb |\n|:--|:--|\n| ccc | d |",

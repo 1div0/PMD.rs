@@ -1091,6 +1091,11 @@ impl<'a> Flow<'a> {
             let mut content_x = area.x;
             self.boxed(line, &style, area, |flow, inner| {
                 content_x = inner.x;
+                if children.is_empty() {
+                    // An item that holds nothing is as tall as a line of
+                    // its own text, so its marker has a line to be on.
+                    flow.emit(style.line_height(), Vec::new(), None);
+                }
                 flow.blocks(children, inner)
             })?;
             self.set = set;
