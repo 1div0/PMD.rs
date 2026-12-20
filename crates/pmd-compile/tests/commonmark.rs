@@ -234,6 +234,13 @@ fn reader(markdown: &str, options: Options) -> String {
                 open.pop();
                 out.push_str("] ");
             }
+            Event::TaskListMarker(ticked) => {
+                // The box of an item is said first in the item, wherever
+                // the reader has it: in the paragraph or the heading that
+                // the item starts with.
+                let at = out.rfind("item[ ").map_or(out.len(), |at| at + 6);
+                out.insert_str(at, if ticked { "ticked " } else { "box " });
+            }
             other => {
                 flush(&mut out, &mut text);
                 write!(out, "other({other:?}) ").unwrap();
@@ -262,13 +269,22 @@ fn outline(blocks: &[Block]) -> String {
                 out.push_str("] ");
             }
             BlockKind::Quote(children) => write!(out, "quote[ {}] ", outline(children)).unwrap(),
-            BlockKind::List { start, items } => {
+            BlockKind::List {
+                start,
+                items,
+                ticked,
+            } => {
                 match start {
                     Some(start) => write!(out, "ol{start}[ ").unwrap(),
                     None => out.push_str("ul[ "),
                 }
-                for item in items {
-                    write!(out, "item[ {}] ", outline(item)).unwrap();
+                for (index, item) in items.iter().enumerate() {
+                    let said = match pmd_parser::ticked(ticked, index) {
+                        None => "",
+                        Some(false) => "box ",
+                        Some(true) => "ticked ",
+                    };
+                    write!(out, "item[ {said}{}] ", outline(item)).unwrap();
                 }
                 out.push_str("] ");
             }
@@ -484,7 +500,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 64] = [
+const PIECES: [&str; 70] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -548,6 +564,12 @@ const PIECES: [&str; 64] = [
     "> [c]: to:c\n> text with [c]",
     "- [a]: to:other\n\n\n  text in the item",
     "\\[a]: text that is no definition",
+    "- [ ] an item with a box\n- [x] a ticked one\n  and more of it",
+    "1. [x] # no heading after a box\n2. no box",
+    "- [ ]\n  text under a box",
+    "- [x]",
+    "- [x] [a]: text and no definition",
+    "> - [ ] | a |\n>   |---|\n>   | 1 |",
     "",
 ];
 
@@ -1207,9 +1229,113 @@ fn of_names(dice: &mut Dice) -> String {
     body
 }
 
+/// Whether a body has a line that is the markers of list items and a box
+/// and nothing else, with a blank line after it. The reader of this test
+/// ends the item there, as it ends an item that holds nothing, and what
+/// comes after the blank line is in the item for CommonMark, whose item
+/// holds the brackets.
+fn box_alone_over_a_blank_line(body: &str) -> bool {
+    let lines: Vec<&str> = body.split('\n').collect();
+    lines.windows(2).any(|pair| {
+        let mut line = pair[0].trim_matches([' ', '\t']);
+        let mut items = 0;
+        loop {
+            let after = line.trim_start_matches(['>', ' ']);
+            let digits = after.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            let marked = match digits.len() < after.len() {
+                true => digits.strip_prefix(['.', ')']),
+                false => after.strip_prefix(['-', '*', '+']),
+            };
+            match marked.filter(|rest| rest.starts_with([' ', '\t'])) {
+                Some(rest) => (line, items) = (rest.trim_start_matches([' ', '\t']), items + 1),
+                None => break,
+            }
+        }
+        let boxed = matches!(line, "[ ]" | "[x]" | "[X]" | "[\t]");
+        items > 0 && boxed && pair[1].trim_matches([' ', '\t']).is_empty()
+    })
+}
+
+/// How a line of a body with boxes starts, and what follows.
+const BEFORE_BOX: [&str; 14] = [
+    "- ", "- ", "- ", "* ", "1. ", "2) ", "> ", "> - ", "- - ", "-   ", "  ", "    ", "", "-",
+];
+const BOXES: [&str; 24] = [
+    "[ ] a",
+    "[x] a",
+    "[X] a",
+    "[ ]",
+    "[x]",
+    "[ ] ",
+    "[x]\ta",
+    "[\t] a",
+    "[ ]a",
+    "[] a",
+    "[-] a",
+    "[  ] a",
+    "\\[ ] a",
+    "[ ] # a",
+    "[x] - a",
+    "[ ] > a",
+    "[ ] [x] a",
+    "[x](to:a) b",
+    "[ ] a  ",
+    "a",
+    "",
+    "---",
+    "===",
+    "    a",
+];
+
+/// A body of a few lines, each a start and what follows it.
+fn of_boxes(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for line in 0..1 + dice.roll(5) {
+        if line > 0 {
+            body.push('\n');
+        }
+        body.push_str(BEFORE_BOX[dice.roll(BEFORE_BOX.len())]);
+        body.push_str(BOXES[dice.roll(BOXES.len())]);
+    }
+    body
+}
+
+/// The box of a list item is read as a reader of GitHub Flavored Markdown
+/// reads it: where it is, whether it is ticked, and what the lines after
+/// it are. One shape is left out and counted, a box alone on its line over
+/// a blank line, where that reader ends the item.
+#[test]
+fn a_box_is_read_as_github_flavored_markdown_reads_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut same, mut boxed, mut apart) = (0, 0, 0);
+    let options = Options::ENABLE_TASKLISTS;
+    for _ in 0..60_000 {
+        let body = of_boxes(&mut dice);
+        if box_alone_over_a_blank_line(&body) {
+            apart += 1;
+            continue;
+        }
+        let whole = file(&body);
+        let document = parse(&whole).unwrap();
+        let ours = outline(&document.body);
+        // That reader finds no box in brackets that end the text, so the
+        // text it is given ends with a line end.
+        assert_eq!(ours, reader(&format!("{body}\n"), options), "{body:?}");
+        same += 1;
+        boxed += usize::from(ours.contains("item[ box ") || ours.contains("item[ ticked "));
+    }
+    // Enough of the bodies hold a box for this to say something.
+    assert!(
+        same > 50_000 && boxed > 20_000,
+        "{same} bodies read the same, {boxed} with a box, {apart} left out"
+    );
+}
+
 /// A link and an image by reference, and the definitions they name, are
 /// read as a CommonMark reader reads them: every made-up body with
-/// definitions and names that is read is read as that reader reads it.
+/// definitions and names that is read is read as that reader reads it. The
+/// reader reads the box of a list item too, since brackets start an item in
+/// some of the bodies.
 #[test]
 fn links_by_reference_are_read_as_commonmark_reads_them() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
@@ -1223,7 +1349,10 @@ fn links_by_reference_are_read_as_commonmark_reads_them() {
         read += 1;
         let ours = outline(&document.body);
         named += usize::from(ours.contains("(\"x:"));
-        assert_eq!(ours, commonmark(&body), "{body:?}");
+        if box_alone_over_a_blank_line(&body) {
+            continue;
+        }
+        assert_eq!(ours, reader(&body, Options::ENABLE_TASKLISTS), "{body:?}");
     }
     // Enough of the bodies are read, and hold a link or an image that names
     // a definition, for this to say something.
@@ -1329,7 +1458,7 @@ fn shape(blocks: &[Block]) -> String {
             BlockKind::Paragraph(_) => out.push_str("p "),
             BlockKind::Heading { level, attrs, .. } => write!(out, "h{level}{attrs:?} ").unwrap(),
             BlockKind::Quote(blocks) => write!(out, "quote[ {}] ", shape(blocks)).unwrap(),
-            BlockKind::List { start, items } => {
+            BlockKind::List { start, items, .. } => {
                 write!(out, "list{start:?}[ ").unwrap();
                 for item in items {
                     write!(out, "item[ {}] ", shape(item)).unwrap();

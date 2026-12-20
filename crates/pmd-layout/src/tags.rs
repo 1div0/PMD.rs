@@ -40,6 +40,9 @@ struct Elem<'d> {
     said: VecDeque<&'d str>,
     /// For a list, whether its items are numbered.
     numbered: Option<bool>,
+    /// Whether it is written though it holds nothing of a page: the label
+    /// of a list item with a box, which says the box.
+    says: bool,
 }
 
 pub(crate) struct Tree<'d> {
@@ -118,6 +121,7 @@ impl<'d> Tree<'d> {
             held: false,
             said: VecDeque::new(),
             numbered: None,
+            says: false,
         });
         self.elems.len() - 1
     }
@@ -205,15 +209,36 @@ impl<'d> Tree<'d> {
                     let quote = self.add(parent, "BlockQuote");
                     self.blocks(quote, children);
                 }
-                BlockKind::List { start, items } => {
+                BlockKind::List {
+                    start,
+                    items,
+                    ticked,
+                } => {
                     let list = self.add(parent, "L");
                     self.elems[list].numbered = Some(start.is_some());
-                    for item in items {
+                    for (index, item) in items.iter().enumerate() {
                         // An item starts where its first block does.
                         let line = item.first().map_or(line, |block| block.line);
                         let (item_elem, line) = (self.add(list, "LI"), self.line(line));
-                        let marker = self.add(item_elem, "Lbl");
-                        self.markers.entry(line).or_default().push_back(marker);
+                        // The box of an item is rectangles, which say
+                        // nothing: its label says a ballot box, U+2610, or
+                        // one with a cross in it, U+2612. No marker of the
+                        // page is of it.
+                        match pmd_parser::ticked(ticked, index) {
+                            None => {
+                                let marker = self.add(item_elem, "Lbl");
+                                self.markers.entry(line).or_default().push_back(marker);
+                            }
+                            Some(ticked) => {
+                                let says = match ticked {
+                                    true => " /ActualText <FEFF2612>",
+                                    false => " /ActualText <FEFF2610>",
+                                };
+                                let marker = self.child(item_elem, "Lbl", says.to_string());
+                                self.elems[marker].says = true;
+                                self.hold(marker);
+                            }
+                        }
                         let body = self.add(item_elem, "LBody");
                         self.blocks(body, item);
                     }
@@ -324,7 +349,8 @@ impl<'d> Tree<'d> {
         objects_of: &[usize],
     ) -> Option<usize> {
         // An element is written if it holds something of a page. A cell is
-        // written though it is empty, so every row has its cells.
+        // written though it is empty, so every row has its cells, and so is
+        // the label of a list item with a box.
         let count = self.elems.len();
         let mut kept = vec![false; count];
         let mut any = false;
@@ -332,7 +358,8 @@ impl<'d> Tree<'d> {
             let elem = &self.elems[index];
             let content = |kid: &Kid| !matches!(kid, Kid::Elem(_));
             any |= elem.kids.iter().any(content);
-            kept[index] |= elem.kids.iter().any(content) || matches!(elem.tag, "TD" | "TH");
+            kept[index] |=
+                elem.kids.iter().any(content) || matches!(elem.tag, "TD" | "TH") || elem.says;
             if kept[index] && index > 0 {
                 kept[elem.parent] = true;
             }

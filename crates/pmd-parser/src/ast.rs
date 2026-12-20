@@ -308,6 +308,12 @@ pub struct Block {
     pub kind: BlockKind,
 }
 
+/// Whether item `index` of a list has a box, and whether the box is ticked:
+/// `ticked` is the list's entries, which may be fewer than its items.
+pub fn ticked(ticked: &[Option<bool>], index: usize) -> Option<bool> {
+    ticked.get(index).copied().flatten()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockKind {
     Heading {
@@ -329,6 +335,10 @@ pub enum BlockKind {
     List {
         start: Option<u64>,
         items: Vec<Vec<Block>>,
+        /// For each item, whether it has a box, and whether the box is
+        /// ticked. A list with no box has no entries, and so has an item
+        /// past the last entry: see [`ticked`].
+        ticked: Vec<Option<bool>>,
     },
     Table {
         align: Vec<Align>,

@@ -90,9 +90,14 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
     }
     let kind = |kind: &BlockKind| match kind {
         BlockKind::Quote(children) => BlockKind::Quote(bare(children)),
-        BlockKind::List { start, items } => BlockKind::List {
+        BlockKind::List {
+            start,
+            items,
+            ticked,
+        } => BlockKind::List {
             start: *start,
             items: items.iter().map(|item| bare(item)).collect(),
+            ticked: ticked.clone(),
         },
         BlockKind::Table {
             align, head, rows, ..
@@ -489,7 +494,11 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
             };
             lines.extend(inner.into_iter().map(quoted));
         }
-        BlockKind::List { start, items } => list(*start, items, mark, lines),
+        BlockKind::List {
+            start,
+            items,
+            ticked,
+        } => list(*start, items, ticked, mark, lines),
         BlockKind::Table {
             align, head, rows, ..
         } => {
@@ -530,6 +539,7 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
 fn list(
     start: Option<u64>,
     items: &[Vec<Block>],
+    ticked: &[Option<bool>],
     (mark, wide): (char, bool),
     lines: &mut Vec<String>,
 ) {
@@ -548,7 +558,7 @@ fn list(
     let under = |block: &Block| {
         matches!(
             &block.kind,
-            BlockKind::List { start: None | Some(1), items }
+            BlockKind::List { start: None | Some(1), items, .. }
                 if items.first().is_some_and(|item| !alone(item))
         )
     };
@@ -579,21 +589,42 @@ fn list(
         } else {
             blocks_after(item, false, start.is_none().then_some(mark))
         };
-        if alone(item) {
-            lines.push(marker.trim_end().to_string());
+        // The box of an item comes straight after its marker. The text of
+        // a paragraph goes on after it on its line, and anything else
+        // starts on the line under it: after a box, a line is text.
+        let boxed = pmd_parser::ticked(ticked, index).map(|ticked| match ticked {
+            true => "[x]",
+            false => "[ ]",
+        });
+        let under = alone(item) || boxed.is_some() && !item.first().is_some_and(paragraph);
+        if under {
+            let head = format!("{marker}{}", boxed.unwrap_or(""));
+            lines.push(head.trim_end().to_string());
         }
         let indent = " ".repeat(marker.len());
         for (at, line) in inner.into_iter().enumerate() {
-            lines.push(match (at, line.as_str()) {
+            lines.push(match (at, line.as_str(), boxed) {
                 // After a hyphen, hyphens would make the line a rule and
                 // no item.
-                (0, "---") if mark == '-' => format!("{marker}***"),
-                (0, _) if !alone(item) => format!("{marker}{line}"),
-                (_, "") => String::new(),
+                (0, "---", _) if mark == '-' && !under => format!("{marker}***"),
+                (0, _, Some(boxed)) if !under => format!("{marker}{boxed} {line}"),
+                // Text that starts as a box does is no box after a backslash.
+                (0, _, None) if !under && starts_as_box(&line) => format!("{marker}\\{line}"),
+                (0, ..) if !under => format!("{marker}{line}"),
+                (_, "", _) => String::new(),
                 _ => format!("{indent}{line}"),
             });
         }
     }
+}
+
+/// Whether a line starts as the box of a list item does: `[ ]`, `[x]` or
+/// `[X]`, a tab counting as the space, and then a space, a tab or nothing.
+fn starts_as_box(line: &str) -> bool {
+    let [b'[', b' ' | b'\t' | b'x' | b'X', b']', after @ ..] = line.as_bytes() else {
+        return false;
+    };
+    matches!(after.first(), None | Some(b' ' | b'\t'))
 }
 
 fn row_line(row: &TableRow, joins: bool) -> String {

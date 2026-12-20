@@ -283,6 +283,7 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
     let list = BlockKind::List {
         start: Some(1),
         items: vec![item],
+        ticked: Vec::new(),
     };
     assert_eq!(
         body(&[block(list)]).unwrap(),
@@ -336,14 +337,93 @@ fn a_code_block_shows_a_section_marker_after_a_backslash() {
     let item = block(BlockKind::List {
         start: None,
         items: vec![vec![code("a\n  \nb")]],
+        ticked: Vec::new(),
     });
     assert_eq!(body(&[item]).unwrap(), "- ```\n  a\n    \n  b\n  ```");
 }
 
 #[test]
+fn the_box_of_a_list_item_is_written_after_its_marker() {
+    let list = |start, ticked: Vec<Option<bool>>, items| {
+        block(BlockKind::List {
+            start,
+            items,
+            ticked,
+        })
+    };
+    let a = || vec![paragraph(vec![text("a")])];
+    let boxes = list(
+        None,
+        vec![Some(false), None, Some(true)],
+        vec![a(), a(), a()],
+    );
+    assert_eq!(
+        body(std::slice::from_ref(&boxes)).unwrap(),
+        "- [ ] a\n- a\n- [x] a"
+    );
+    assert_eq!(read("- [ ] a\n- a\n- [X] a"), [boxes]);
+    let numbered = list(Some(3), vec![Some(true)], vec![a()]);
+    assert_eq!(body(&[numbered]).unwrap(), "3. [x] a");
+    // The text of a paragraph goes on after the box, whatever it starts
+    // with, and under the box as far in as the marker is wide.
+    let lines = vec![text("# a"), Inline::SoftBreak, text("b")];
+    let two = list(
+        None,
+        vec![Some(false)],
+        vec![vec![paragraph(lines), paragraph(vec![text("c")])]],
+    );
+    let text_of_two = body(std::slice::from_ref(&two)).unwrap();
+    assert_eq!(text_of_two, "- [ ] \\# a\n  b\n\n  c");
+    assert_eq!(read(&text_of_two), [two]);
+    // What is no paragraph starts on the line under the box, and so does
+    // nothing at all.
+    let rule = || block(BlockKind::Rule);
+    let code = block(BlockKind::Code {
+        info: String::new(),
+        text: "a".to_string(),
+        open: false,
+    });
+    let inner = list(None, Vec::new(), vec![a()]);
+    for (first, expected) in [
+        (vec![rule()], "- [x]\n  ---"),
+        (vec![code], "- [x]\n  ```\n  a\n  ```"),
+        (vec![inner], "- [x]\n  * a"),
+        (vec![], "- [x]"),
+    ] {
+        let item = list(None, vec![Some(true)], vec![first]);
+        let written = body(std::slice::from_ref(&item)).unwrap();
+        assert_eq!(written, expected);
+        assert_eq!(read(&written), [item], "{expected}");
+    }
+    // Text that starts as a box does is no box: it has a backslash.
+    for start in ["[ ] a", "[x]", "[X] a", "[\t] a"] {
+        let item = list(None, Vec::new(), vec![vec![paragraph(vec![text(start)])]]);
+        let written = body(std::slice::from_ref(&item)).unwrap();
+        assert_eq!(written, format!("- \\{start}"));
+        assert_eq!(read(&written), [item], "{start}");
+    }
+    // After a box it needs none, and neither do brackets that are no box.
+    let after = list(
+        None,
+        vec![Some(false)],
+        vec![vec![paragraph(vec![text("[x] a")])]],
+    );
+    assert_eq!(body(std::slice::from_ref(&after)).unwrap(), "- [ ] [x] a");
+    assert_eq!(read("- [ ] [x] a"), [after]);
+    let other = list(None, Vec::new(), vec![vec![paragraph(vec![text("[y] a")])]]);
+    assert_eq!(body(&[other]).unwrap(), "- [y] a");
+}
+
+#[test]
 fn lists_are_indented_by_the_width_of_their_markers() {
     let item = |blocks: Vec<Block>| blocks;
-    let list = |start, items| block(BlockKind::List { start, items });
+    let list = |start, items| {
+        block(BlockKind::List {
+            start,
+            items,
+            ticked: Vec::new(),
+        })
+    };
     let nested = list(
         None,
         vec![
@@ -612,6 +692,7 @@ fn a_heading_over_more_than_one_line_has_a_line_under_it() {
     let item = block(BlockKind::List {
         start: None,
         items: vec![vec![heading(2, two(), Attrs::default())]],
+        ticked: Vec::new(),
     });
     assert_eq!(body(&[item]).unwrap(), "- a\n  \\# b #\n  ---");
 }
@@ -736,6 +817,7 @@ fn tidying_makes_a_tree_that_can_be_written() {
         block(BlockKind::List {
             start,
             items: vec![vec![paragraph(vec![text(word)])]],
+            ticked: Vec::new(),
         })
     };
     let numbered = vec![list(Some(1), "a"), list(Some(1), "b"), list(Some(4), "c")];
@@ -767,7 +849,7 @@ impl Dice {
             "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":",
             "::", ":::", "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ",
             "12.", "-", "---", "%PMD:", "<", "^", "_", "~~", "~", "é", "\u{a0}", "\t", "=", "\"",
-            ".", "&", "&amp;", "&#", "1;", ";",
+            ".", "&", "&amp;", "&#", "1;", ";", "[ ]", "[x]",
         ];
         let count = 1 + self.roll(6);
         (0..count).map(|_| self.pick(PIECES)).collect()
@@ -877,12 +959,27 @@ impl Dice {
                 }
             }
             5 => BlockKind::Quote(self.blocks(depth - 1)),
-            6 | 7 => BlockKind::List {
-                start: [None, Some(1), Some(7)][self.roll(3)],
-                items: (0..1 + self.roll(3))
+            6 | 7 => {
+                let start = [None, Some(1), Some(7)][self.roll(3)];
+                let items: Vec<Vec<Block>> = (0..1 + self.roll(3))
                     .map(|_| self.blocks(depth - 1))
-                    .collect(),
-            },
+                    .collect();
+                // One list in three has boxes: an entry for each item,
+                // unless none of them has one.
+                let mut ticked = Vec::new();
+                if self.roll(3) == 0 {
+                    let states = [None, Some(false), Some(true)];
+                    ticked = items.iter().map(|_| states[self.roll(3)]).collect();
+                }
+                if ticked.iter().all(Option::is_none) {
+                    ticked.clear();
+                }
+                BlockKind::List {
+                    start,
+                    items,
+                    ticked,
+                }
+            }
             _ => BlockKind::Directive {
                 name: self.pick(&["note", "figure"]).to_string(),
                 attrs: self.attrs(),
@@ -924,6 +1021,9 @@ fn beyond_words(blocks: &[Block]) -> bool {
 fn any_tidy_tree_is_written_as_it_is_read() {
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     let (mut written, mut nested, mut beside, mut struck) = (0, 0, 0, 0);
+    // The bodies with a list item that has a box, and those with an item
+    // whose text starts as a box does and is none.
+    let (mut boxed, mut bracketed) = (0, 0);
     for round in 0..4000 {
         let blocks = tidy(dice.blocks(2));
         if beyond_words(&blocks) {
@@ -934,6 +1034,15 @@ fn any_tidy_tree_is_written_as_it_is_read() {
             Ok(text) => {
                 assert_eq!(read(&text), bare(&blocks), "round {round}:\n{text}");
                 written += 1;
+                boxed += usize::from(has_box(&blocks));
+                let marked = |line: &str| {
+                    let line = line.trim_start_matches(['>', ' ']);
+                    let text = line.trim_start_matches(|ch: char| ch.is_ascii_digit());
+                    let text = text.trim_start_matches(['-', '*', '+', '.', ')', ' ']);
+                    text.len() < line.len()
+                        && (text.starts_with("\\[ ]") || text.starts_with("\\[x]"))
+                };
+                bracketed += usize::from(text.lines().any(marked));
             }
             // Stretches of different emphasis that touch each other and a
             // word: asterisks pair in another way, and underscores open
@@ -958,6 +1067,21 @@ fn any_tidy_tree_is_written_as_it_is_read() {
         nested < 10 && beside < 700 && struck < 350,
         "{nested} nested, {beside} beside a word, {struck} struck beside one"
     );
+    assert!(
+        boxed > 500 && bracketed > 0,
+        "{boxed} with a box, {bracketed} with brackets that are no box"
+    );
+}
+
+/// Whether a list among the blocks has an item with a box.
+fn has_box(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match &block.kind {
+        BlockKind::List { items, ticked, .. } => {
+            ticked.iter().any(Option::is_some) || items.iter().any(|item| has_box(item))
+        }
+        BlockKind::Quote(children) | BlockKind::Directive { children, .. } => has_box(children),
+        _ => false,
+    })
 }
 
 #[test]

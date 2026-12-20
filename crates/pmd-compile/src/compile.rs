@@ -520,12 +520,17 @@ impl Targets<'_, '_> {
                     BlockKind::Paragraph(self.inlines(content, line, false)?)
                 }
                 BlockKind::Quote(children) => BlockKind::Quote(self.blocks(children)?),
-                BlockKind::List { start, items } => BlockKind::List {
+                BlockKind::List {
+                    start,
+                    items,
+                    ticked,
+                } => BlockKind::List {
                     start,
                     items: items
                         .into_iter()
                         .map(|item| self.blocks(item))
                         .collect::<Result<_, _>>()?,
+                    ticked,
                 },
                 BlockKind::Table {
                     align,

@@ -76,15 +76,26 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                 BlockKind::Paragraph(content)
             }
             BlockKind::Quote(children) => BlockKind::Quote(tidy(children)),
-            BlockKind::List { start, items } => {
+            BlockKind::List {
+                start,
+                items,
+                mut ticked,
+            } => {
                 let items: Vec<Vec<Block>> = items.into_iter().map(tidy).collect();
                 if items.is_empty() {
                     continue;
+                }
+                // As the parser gives them: an entry for each item of a
+                // list that has a box, and none for a list with no box.
+                match ticked.iter().any(Option::is_some) {
+                    true => ticked.resize(items.len(), None),
+                    false => ticked.clear(),
                 }
                 let room = LAST_NUMBER.saturating_sub(items.len() as u64 - 1);
                 BlockKind::List {
                     start: start.map(|first| first.min(room)),
                     items,
+                    ticked,
                 }
             }
             BlockKind::Table {

@@ -171,6 +171,37 @@ fn struck_text_is_written_between_two_tildes() {
 }
 
 #[test]
+fn a_task_list_is_written_with_its_boxes() {
+    let cases = [
+        ("- [ ] a\n- [x] b\n- c", "- [ ] a\n- [x] b\n- c"),
+        ("* [X] a", "- [x] a"),
+        ("1. [ ] a\n2. [x] b", "1. [ ] a\n2. [x] b"),
+        ("- [ ] a\n  - [x] b", "- [ ] a\n  - [x] b"),
+        ("- [ ] a\n\n  b", "- [ ] a\n\n  b"),
+        ("- [ ]", "- [ ]"),
+        ("- [x]\n- a", "- [x]\n- a"),
+        ("- [ ]\n  > a", "- [ ]\n  > a"),
+        ("- [x] # a", "- [x] \\# a"),
+        // A heading of the item, which the reader of the Markdown gives
+        // the box of, is under the box.
+        ("- [ ] a\n  ---", "- [ ]\n  ## a"),
+        // Brackets that are no box are text, and stay text.
+        ("- [-] a\n- [ ]b", "- [-] a\n- [ ]b"),
+        (r"- \[ ] a", r"- \[ ] a"),
+        ("-\n  [x] a", r"- \[x] a"),
+    ];
+    for (markdown, expected) in cases {
+        assert_eq!(body(markdown), expected, "{markdown:?}");
+        assert!(notes(markdown).is_empty(), "{markdown:?}");
+    }
+    // The brackets are the box, though a definition has their name, and
+    // the definition is then one that nothing names.
+    let named = "- [x] a\n\n[x]: https://a.example/";
+    assert_eq!(body(named), "- [x] a");
+    assert_eq!(notes(named).len(), 1, "{:?}", notes(named));
+}
+
+#[test]
 fn an_address_in_the_text_is_written_as_a_link_and_noted() {
     // GitHub Flavored Markdown makes a link of an address that the text
     // holds as it is, and CommonMark and PMD read it as text.
