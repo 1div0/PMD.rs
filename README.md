@@ -61,17 +61,20 @@ What the compiler leaves out or changes is printed as a note with its line. A fi
 The `pmd-web` crate compiles to a WebAssembly module that imports nothing:
 
 ```
-rustup target add wasm32-unknown-unknown
 cargo build -p pmd-web --target wasm32-unknown-unknown --release
 ```
+
+The module is `target/wasm32-unknown-unknown/release/pmd_web.wasm`. rustup installs the target, which `rust-toolchain.toml` names, and `just wasm` runs the same build.
 
 The repository of the same name, [`pmd-web`](https://github.com/portable-markdown/pmd-web), builds on it: JavaScript that opens a file with the module, and the `<pmd-view>` element, which shows a file on a web page. The site at [portablemarkdown.com](https://portablemarkdown.com) is the [`site`](https://github.com/portable-markdown/site) repository.
 
 ## Tests
 
 ```
-cargo test
+just check
 ```
+
+That checks the formatting with `cargo fmt --all --check`, runs clippy with `cargo clippy --workspace --all-targets --locked -- -D warnings`, the tests with `cargo test --workspace --locked`, and `cargo deny check` on the dependencies (`deny.toml`), builds the WebAssembly module, and stops at the first that fails. `just --list` gives a recipe for each, such as `just test`. It needs [`just`](https://github.com/casey/just) and [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny). `rust-toolchain.toml` pins the Rust that cargo uses here, 1.100.1, with clippy and rustfmt.
 
 The layout of each sample is recorded in `crates/pmd-layout/tests/recorded`. After a deliberate change to the layout rules, record them again with `PMD_BLESS=1 cargo test -p pmd-layout recorded_layout`.
 
