@@ -11,3 +11,6 @@ pmd-parser = { path = "../pmd-parser" }
 pmd-style = { path = "../pmd-style" }
 unicode-linebreak = "0.1.5"
 unicode-script = "0.5.9"
+
+[lints]
+workspace = true

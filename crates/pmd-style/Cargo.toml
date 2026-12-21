@@ -7,3 +7,6 @@ license.workspace = true
 
 [dependencies]
 pmd-parser = { version = "0.1.0", path = "../pmd-parser" }
+
+[lints]
+workspace = true

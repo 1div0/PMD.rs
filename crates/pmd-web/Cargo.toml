@@ -12,3 +12,6 @@ crate-type = ["cdylib", "rlib"]
 pmd-layout = { path = "../pmd-layout" }
 pmd-parser = { path = "../pmd-parser" }
 pmd-style = { path = "../pmd-style" }
+
+[lints]
+workspace = true
