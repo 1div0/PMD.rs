@@ -1,6 +1,6 @@
 //! Puts a PMD file together from a Markdown file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use pmd_parser::{Block, BlockKind, Inline};
@@ -193,6 +193,7 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
     let read::Markdown {
         front,
         mut blocks,
+        lines,
         mut notes,
     } = read::read(&markdown);
 
@@ -201,6 +202,7 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
         sources,
         assets: &mut assets,
         places: places::settle(&mut blocks, &mut notes),
+        lines,
         notes: &mut notes,
     };
     let mut blocks = tidy(targets.blocks(blocks)?);
@@ -218,8 +220,14 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
     // An address that the text holds as it is becomes a link, unless the
     // body could not be written with it.
     let mut linked = blocks.clone();
-    let mut found = Vec::new();
+    let mut found = Found {
+        lines: markdown.split('\n').collect(),
+        at: (0, 0),
+        lost: 0,
+        notes: Vec::new(),
+    };
     link_addresses(&mut linked, &mut found);
+    let found = found.notes;
     let with_links = match found.is_empty() {
         true => None,
         false => write::body(&linked).ok(),
@@ -382,12 +390,37 @@ struct Targets<'a, 'b> {
     assets: &'a mut Assets,
     /// The id for each target that points to a place of the document.
     places: HashMap<String, String>,
+    /// The lines of the links and images with each target, in their order.
+    lines: HashMap<String, VecDeque<usize>>,
     notes: &'a mut Vec<Note>,
+}
+
+/// Where the inlines that are being read are.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    /// The line of the block or of the table row.
+    line: usize,
+    /// Whether they are in a table cell.
+    cell: bool,
+    /// The target of the link that they are in.
+    link: Option<&'a str>,
+}
+
+impl At<'_> {
+    fn text(line: usize) -> Self {
+        let (cell, link) = (false, None);
+        Self { line, cell, link }
+    }
 }
 
 impl Targets<'_, '_> {
     fn note(&mut self, line: usize, text: String) {
         self.notes.push(Note { line, text });
+    }
+
+    /// The line of the next link or image with this target.
+    fn line(&mut self, target: &str) -> Option<usize> {
+        self.lines.get_mut(target)?.pop_front()
     }
 
     fn blocks(&mut self, blocks: Vec<Block>) -> Result<Vec<Block>, Error> {
@@ -401,10 +434,10 @@ impl Targets<'_, '_> {
                 } => BlockKind::Heading {
                     level,
                     attrs,
-                    content: self.inlines(content, line, false)?,
+                    content: self.inlines(content, At::text(line))?,
                 },
                 BlockKind::Paragraph(content) => {
-                    BlockKind::Paragraph(self.inlines(content, line, false)?)
+                    BlockKind::Paragraph(self.inlines(content, At::text(line))?)
                 }
                 BlockKind::Quote(children) => BlockKind::Quote(self.blocks(children)?),
                 BlockKind::List {
@@ -426,9 +459,13 @@ impl Targets<'_, '_> {
                     bare,
                 } => {
                     for row in head.iter_mut().chain(&mut rows) {
+                        let at = At {
+                            cell: true,
+                            ..At::text(row.line)
+                        };
                         for cell in &mut row.cells {
                             let content = std::mem::take(&mut cell.content);
-                            cell.content = self.inlines(content, row.line, true)?;
+                            cell.content = self.inlines(content, at)?;
                         }
                     }
                     BlockKind::Table {
@@ -454,21 +491,16 @@ impl Targets<'_, '_> {
         Ok(out)
     }
 
-    fn inlines(
-        &mut self,
-        inlines: Vec<Inline>,
-        line: usize,
-        cell: bool,
-    ) -> Result<Vec<Inline>, Error> {
+    fn inlines(&mut self, inlines: Vec<Inline>, at: At<'_>) -> Result<Vec<Inline>, Error> {
         let mut out = Vec::with_capacity(inlines.len());
         for inline in inlines {
             match inline {
-                Inline::Emph(content) => out.push(Inline::Emph(self.inlines(content, line, cell)?)),
+                Inline::Emph(content) => out.push(Inline::Emph(self.inlines(content, at)?)),
                 Inline::Strong(content) => {
-                    out.push(Inline::Strong(self.inlines(content, line, cell)?));
+                    out.push(Inline::Strong(self.inlines(content, at)?));
                 }
                 Inline::Strike(content) => {
-                    out.push(Inline::Strike(self.inlines(content, line, cell)?));
+                    out.push(Inline::Strike(self.inlines(content, at)?));
                 }
                 Inline::Directive {
                     name,
@@ -477,13 +509,13 @@ impl Targets<'_, '_> {
                 } => out.push(Inline::Directive {
                     name,
                     attrs,
-                    content: self.inlines(content, line, cell)?,
+                    content: self.inlines(content, at)?,
                 }),
                 // In a cell a pipe in a code span is written `\|`, so the
                 // span cannot hold a backslash and then a pipe.
-                Inline::Code(text) if cell && text.replace("\\\\", "").contains("\\|") => {
+                Inline::Code(text) if at.cell && text.replace("\\\\", "").contains("\\|") => {
                     let note = "a code span with `\\|` in a table cell is written as text";
-                    self.note(line, note.to_string());
+                    self.note(at.line, note.to_string());
                     out.push(Inline::Text(text));
                 }
                 Inline::Link {
@@ -491,9 +523,11 @@ impl Targets<'_, '_> {
                     title,
                     content,
                 } => {
-                    let content = self.inlines(content, line, cell)?;
+                    let line = self.line(&target).unwrap_or(at.line);
                     let place = self.places.get(&target).map(|id| format!("#{id}"));
                     if let Some(target) = place.or(has_scheme(&target).then(|| target.clone())) {
+                        let link = Some(target.as_str());
+                        let content = self.inlines(content, At { link, ..at })?;
                         out.push(Inline::Link {
                             target,
                             title,
@@ -510,21 +544,27 @@ impl Targets<'_, '_> {
                         line,
                         format!("the link to `{target}` is left as its text: {why}"),
                     );
-                    out.extend(content);
+                    out.extend(self.inlines(content, at)?);
                 }
                 Inline::Image { target, title, alt } => {
+                    let line = self.line(&target).unwrap_or(at.line);
                     if target.starts_with("asset:") {
                         out.push(Inline::Image { target, title, alt });
                     } else if has_scheme(&target) {
-                        let note = format!(
-                            "the image at `{target}` is not in a file to embed: it is left as a link"
-                        );
-                        self.note(line, note);
-                        let shown = if alt.trim().is_empty() {
-                            target.clone()
-                        } else {
-                            alt
+                        let named = !alt.trim().is_empty();
+                        // A link holds no link, so the address of an image in
+                        // one, as of a badge, is in the file only as text.
+                        let left = match at.link {
+                            None => "it is left as a link".to_string(),
+                            Some(link) => {
+                                let part = if named { "text" } else { "address" };
+                                format!("only its {part} is left, in the link to `{link}`")
+                            }
                         };
+                        let note =
+                            format!("the image at `{target}` is not in a file to embed: {left}");
+                        self.note(line, note);
+                        let shown = if named { alt } else { target.clone() };
                         out.push(Inline::Link {
                             target,
                             title,
@@ -553,27 +593,74 @@ impl Targets<'_, '_> {
     }
 }
 
+/// The addresses that are made links, each with a note.
+struct Found<'a> {
+    /// The lines of the Markdown file.
+    lines: Vec<&'a str>,
+    /// The line and the byte in it up to which addresses were found.
+    at: (usize, usize),
+    /// The last block with an address that its lines do not hold as it is,
+    /// as one with a backslash in it: the line that it starts on.
+    lost: usize,
+    notes: Vec<Note>,
+}
+
+impl Found<'_> {
+    /// Adds the note on an address of the block or table row that starts on
+    /// `line`. It names the line that holds the address, which is looked for
+    /// down to a blank line, or else `line`.
+    fn note(&mut self, line: usize, address: &str) {
+        if self.at.0 < line {
+            self.at = (line, 0);
+        }
+        let mut held = None;
+        if self.lost != line {
+            let blank = |text: &str| text.trim_matches([' ', '\t', '>']).is_empty();
+            let lines = self
+                .lines
+                .iter()
+                .enumerate()
+                .skip(self.at.0.saturating_sub(1));
+            for (index, text) in lines.take_while(|(_, text)| !blank(text)) {
+                let from = if index + 1 == self.at.0 { self.at.1 } else { 0 };
+                if let Some(start) = text[from..].find(address) {
+                    self.at = (index + 1, from + start + address.len());
+                    held = Some(index + 1);
+                    break;
+                }
+            }
+        }
+        if held.is_none() {
+            self.lost = line;
+        }
+        self.notes.push(Note {
+            line: held.unwrap_or(line),
+            text: format!("the address `{address}` is written as a link"),
+        });
+    }
+}
+
 /// Makes a link of each address that the text holds as it is, as GitHub
 /// Flavored Markdown does, with a note for each.
-fn link_addresses(blocks: &mut [Block], notes: &mut Vec<Note>) {
+fn link_addresses(blocks: &mut [Block], found: &mut Found<'_>) {
     for block in blocks {
         let line = block.line;
         match &mut block.kind {
             BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
-                link_in(content, line, notes);
+                link_in(content, line, found);
             }
             BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
-                link_addresses(children, notes);
+                link_addresses(children, found);
             }
             BlockKind::List { items, .. } => {
                 for item in items {
-                    link_addresses(item, notes);
+                    link_addresses(item, found);
                 }
             }
             BlockKind::Table { head, rows, .. } => {
                 for row in head.iter_mut().chain(rows) {
                     for cell in &mut row.cells {
-                        link_in(&mut cell.content, row.line, notes);
+                        link_in(&mut cell.content, row.line, found);
                     }
                 }
             }
@@ -584,7 +671,7 @@ fn link_addresses(blocks: &mut [Block], notes: &mut Vec<Note>) {
 
 /// The same of a run of inlines. The text of a link, of an image and of a
 /// directive is left as it is.
-fn link_in(content: &mut Vec<Inline>, line: usize, notes: &mut Vec<Note>) {
+fn link_in(content: &mut Vec<Inline>, line: usize, found: &mut Found<'_>) {
     let mut out = Vec::with_capacity(content.len());
     // Whether an address can start straight after the inline before: at
     // the start of a line, and after the mark that closes emphasis.
@@ -606,10 +693,7 @@ fn link_in(content: &mut Vec<Inline>, line: usize, notes: &mut Vec<Note>) {
                         out.push(Inline::Text(text[at..range.start].to_string()));
                     }
                     let address = text[range.clone()].to_string();
-                    notes.push(Note {
-                        line,
-                        text: format!("the address `{address}` is written as a link"),
-                    });
+                    found.note(line, &address);
                     out.push(Inline::Link {
                         target,
                         title: String::new(),
@@ -622,7 +706,7 @@ fn link_in(content: &mut Vec<Inline>, line: usize, notes: &mut Vec<Note>) {
                 }
             }
             Inline::Emph(inner) | Inline::Strong(inner) | Inline::Strike(inner) => {
-                link_in(inner, line, notes);
+                link_in(inner, line, found);
                 out.push(inline);
             }
             _ => out.push(inline),

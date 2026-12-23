@@ -480,6 +480,56 @@ fn an_image_in_a_file_is_embedded() {
 }
 
 #[test]
+fn a_badge_is_the_text_of_its_link() {
+    let markdown = "[![Build](https://x.test/b.svg)](https://x.test/run)\n[![](https://x.test/c.svg)](https://x.test/c)\n[![Local](https://x.test/d.svg)](docs/d.md)";
+    assert_eq!(
+        body(markdown),
+        "[Build](https://x.test/run)\n[https://x.test/c.svg](https://x.test/c)\n[Local](https://x.test/d.svg)"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: the image at `https://x.test/b.svg` is not in a file to embed: only its text is left, in the link to `https://x.test/run`",
+            "2: the image at `https://x.test/c.svg` is not in a file to embed: only its address is left, in the link to `https://x.test/c`",
+            "3: the link to `docs/d.md` is left as its text: a PMD file has nothing to resolve a relative link against",
+            "3: the image at `https://x.test/d.svg` is not in a file to embed: it is left as a link",
+        ]
+    );
+}
+
+#[test]
+fn a_note_names_the_line_of_what_it_is_about() {
+    let markdown = "Text [a](a.md)\n*and [a](a.md)\n[b\nc](b.md)*, <a name=x></a>\n![i](to:i) www.a.test\nor www.a.test www.b.test\n> www.a.test/x\\_y\n> www.c.test\n\n| [d](a.md) |\n|---|\n| www.d.test |\n| ![e](to:i) |\n\n- [a](a.md)";
+    let lines: Vec<String> = notes(markdown)
+        .iter()
+        .map(|note| note.split('`').take(2).collect::<Vec<_>>().join("`"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "1: the link to `a.md",
+            "2: the link to `a.md",
+            "3: the link to `b.md",
+            "4: the name `x",
+            "5: the image at `to:i",
+            "5: the address `www.a.test",
+            "6: the address `www.a.test",
+            "6: the address `www.b.test",
+            // An address with a backslash in it is at the start of its text,
+            // and so is one after it.
+            "7: the address `www.a.test/x_y",
+            "7: the address `www.c.test",
+            "10: the link to `a.md",
+            "12: the address `www.d.test",
+            "13: the image at `to:i",
+            "15: the link to `a.md",
+        ]
+    );
+    let missing = compiled_with("a\nb\n![x](none.png)", None).unwrap_err();
+    assert_eq!(missing.line, Some(3));
+}
+
+#[test]
 fn a_link_to_a_heading_gives_the_heading_its_id() {
     let markdown = "# Getting started\n\n## Getting started\n\n## Named {#here}\n\n## Unlinked\n\n[one](#getting-started) [two](#getting-started-1) [three](#here) [four](#nowhere) [five](other.md) [six](#)";
     let expected = "# Getting started {#getting-started}\n\n## Getting started {#getting-started-1}\n\n## Named {#here}\n\n## Unlinked\n\n[one](#getting-started) [two](#getting-started-1) [three](#here) four five six";

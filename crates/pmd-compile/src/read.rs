@@ -1,6 +1,6 @@
 //! Reads Markdown as the blocks of a body.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
@@ -25,6 +25,8 @@ pub(crate) struct Markdown {
     pub front: Option<(usize, String)>,
     /// The `line` of each block is its line in the Markdown file.
     pub blocks: Vec<Block>,
+    /// The lines of the links and images with each target, in their order.
+    pub lines: HashMap<String, VecDeque<usize>>,
     pub notes: Vec<Note>,
 }
 
@@ -74,6 +76,7 @@ pub(crate) fn read(source: &str) -> Markdown {
         events,
         at: 0,
         starts,
+        lines: HashMap::new(),
         notes: Vec::new(),
         ticked: None,
     };
@@ -86,6 +89,7 @@ pub(crate) fn read(source: &str) -> Markdown {
     Markdown {
         front,
         blocks,
+        lines: reader.lines,
         notes: reader.notes,
     }
 }
@@ -190,6 +194,8 @@ struct Reader<'a> {
     at: usize,
     /// Where each line of the source starts.
     starts: Vec<usize>,
+    /// The lines of the links and images with each target.
+    lines: HashMap<String, VecDeque<usize>>,
     notes: Vec<Note>,
     /// The box that the list item being read starts with, once it is met:
     /// whether it is ticked.
@@ -212,6 +218,12 @@ impl<'a> Reader<'a> {
             line,
             text: text.into(),
         });
+    }
+
+    /// Keeps the line of a link or an image.
+    fn target(&mut self, target: &str, line: usize) {
+        let lines = self.lines.entry(target.to_string()).or_default();
+        lines.push_back(line);
     }
 
     /// Steps over the event that ends what was being read.
@@ -381,7 +393,7 @@ impl<'a> Reader<'a> {
                     self.note(line, LEFT_OUT);
                 }
                 if let Some(names) = only_names(&html) {
-                    let names = names.into_iter().map(places::named);
+                    let names = names.into_iter().map(|name| places::named(name, line));
                     return Some(BlockKind::Paragraph(names.collect()));
                 }
                 let mut content = Vec::new();
@@ -548,7 +560,11 @@ impl<'a> Reader<'a> {
                     if let Some(Anchor { names, target }) = anchor
                         && !names.is_empty()
                     {
-                        out.extend(names.into_iter().map(places::named));
+                        let named = |name| places::named(name, line);
+                        out.extend(names.into_iter().map(named));
+                        if let Some(target) = &target {
+                            self.target(target, line);
+                        }
                         open = (!tag.ends_with("/>")).then_some((out.len(), target));
                     } else if matches!(tag.to_ascii_lowercase().as_str(), "<br>" | "<br/>") {
                         out.push(Inline::HardBreak);
@@ -557,11 +573,15 @@ impl<'a> Reader<'a> {
                         out.push(Inline::Html(html));
                     }
                 }
-                Event::FootnoteReference(label) => out.push(Inline::Link {
-                    target: format!("#{}", footnote_id(&label)),
-                    title: String::new(),
-                    content: vec![Inline::Text(format!("[{label}]"))],
-                }),
+                Event::FootnoteReference(label) => {
+                    let target = format!("#{}", footnote_id(&label));
+                    self.target(&target, line);
+                    out.push(Inline::Link {
+                        target,
+                        title: String::new(),
+                        content: vec![Inline::Text(format!("[{label}]"))],
+                    });
+                }
                 Event::Start(Tag::Emphasis) => {
                     let content = self.inlines();
                     self.end();
@@ -583,12 +603,13 @@ impl<'a> Reader<'a> {
                     title,
                     ..
                 }) => {
-                    let content = self.inlines();
-                    self.end();
                     let target = match link_type {
                         LinkType::Email if !dest_url.contains(':') => format!("mailto:{dest_url}"),
                         _ => dest_url.to_string(),
                     };
+                    self.target(&target, line);
+                    let content = self.inlines();
+                    self.end();
                     let title = title.to_string();
                     out.push(Inline::Link {
                         target,
@@ -599,6 +620,7 @@ impl<'a> Reader<'a> {
                 Event::Start(Tag::Image {
                     dest_url, title, ..
                 }) => {
+                    self.target(&dest_url, line);
                     let content = self.inlines();
                     self.end();
                     out.push(Inline::Image {

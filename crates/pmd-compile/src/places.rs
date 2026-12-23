@@ -11,13 +11,14 @@ use pmd_parser::{Attrs, Block, BlockKind, Inline};
 use crate::read::{Note, is_name};
 
 /// A place that HTML names, as the reader hands it on: a directive with no
-/// content, whose id is the name as it is written. Markdown has no inline
-/// directives, so there is no other in what was read.
-pub(crate) fn named(name: String) -> Inline {
+/// content, whose id is the name as it is written, with its line. Markdown
+/// has no inline directives, so there is no other in what was read.
+pub(crate) fn named(name: String, line: usize) -> Inline {
     Inline::Directive {
         name: "span".to_string(),
         attrs: Attrs {
             id: Some(name),
+            pairs: vec![("line".to_string(), line.to_string())],
             ..Attrs::default()
         },
         content: Vec::new(),
@@ -108,11 +109,16 @@ impl Gathered {
 
     /// The mark of a text with names, if it has any.
     fn mark(&mut self, names: Vec<(String, usize)>) -> Option<Inline> {
-        (!names.is_empty()).then(|| {
-            named(self.add(Place {
-                names,
-                ..Place::default()
-            }))
+        (!names.is_empty()).then(|| Inline::Directive {
+            name: "span".to_string(),
+            attrs: Attrs {
+                id: Some(self.add(Place {
+                    names,
+                    ..Place::default()
+                })),
+                ..Attrs::default()
+            },
+            content: Vec::new(),
         })
     }
 
@@ -125,7 +131,7 @@ impl Gathered {
             match &mut block.kind {
                 BlockKind::Heading { attrs, content, .. } => {
                     let mut names = std::mem::take(&mut above);
-                    take_names(content, line, &mut names);
+                    take_names(content, &mut names);
                     let heading = attrs.id.is_none().then(|| self.name(content));
                     attrs.id = Some(self.add(Place {
                         id: attrs.id.take(),
@@ -135,7 +141,7 @@ impl Gathered {
                     }));
                 }
                 BlockKind::Paragraph(content) => {
-                    take_names(content, line, &mut above);
+                    take_names(content, &mut above);
                     if content.is_empty() && !above.is_empty() {
                         continue;
                     }
@@ -175,7 +181,7 @@ impl Gathered {
                 for row in head.iter_mut().chain(rows) {
                     for cell in &mut row.cells {
                         let mut names = Vec::new();
-                        take_names(&mut cell.content, row.line, &mut names);
+                        take_names(&mut cell.content, &mut names);
                         cell.content.splice(..0, self.mark(names));
                     }
                 }
@@ -225,25 +231,26 @@ fn alone(mark: Option<Inline>, line: usize) -> Option<Block> {
 
 /// Takes the names that HTML gives out of inlines, and the space that they
 /// leave at the start.
-fn take_names(content: &mut Vec<Inline>, line: usize, names: &mut Vec<(String, usize)>) {
-    fn take(content: &mut Vec<Inline>, line: usize, names: &mut Vec<(String, usize)>) {
+fn take_names(content: &mut Vec<Inline>, names: &mut Vec<(String, usize)>) {
+    fn take(content: &mut Vec<Inline>, names: &mut Vec<(String, usize)>) {
         content.retain_mut(|inline| match inline {
             Inline::Directive { attrs, .. } => {
-                names.extend(attrs.id.take().map(|name| (name, line)));
+                let line = attrs.pairs.first().and_then(|(_, line)| line.parse().ok());
+                names.extend(attrs.id.take().zip(line));
                 false
             }
             Inline::Emph(content)
             | Inline::Strong(content)
             | Inline::Strike(content)
             | Inline::Link { content, .. } => {
-                take(content, line, names);
+                take(content, names);
                 true
             }
             _ => true,
         });
     }
     let before = names.len();
-    take(content, line, names);
+    take(content, names);
     if names.len() == before {
         return;
     }
