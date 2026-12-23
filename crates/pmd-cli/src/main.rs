@@ -267,7 +267,12 @@ fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
             Origin::Markdown => beside(markdown, path),
             Origin::Style => beside(style.unwrap_or(""), path),
         };
-        fs::read(file).map_err(|e| e.to_string())
+        // The document chose this path. Reading a pipe or a device that it
+        // names may never end.
+        match fs::metadata(&file) {
+            Ok(found) if !found.is_file() => Err("it is not a file".to_string()),
+            _ => fs::read(file).map_err(|e| e.to_string()),
+        }
     };
     let sources = Sources {
         style: sheet.as_deref(),

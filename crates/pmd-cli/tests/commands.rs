@@ -277,3 +277,49 @@ fn compile_writes_a_markdown_file_as_a_pmd_file() {
     assert!(!dir.join("arrow.pmd").exists() && !dir.join("gone.pmd").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_path_in_a_document_that_leads_to_no_file_is_not_read() {
+    use std::process::Stdio;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("no-file");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let made = Command::new("mkfifo").arg(path("pipe")).status().unwrap();
+    assert!(made.success());
+    let style = "@font-face { font-family: \"Body\"; src: url(pipe); }\n";
+    fs::write(path("pipe.css"), style).unwrap();
+
+    for (text, style, problem) in [
+        ("![x](pipe)\n", None, "image `pipe`: it is not a file"),
+        (
+            "![x](/dev/null)\n",
+            None,
+            "image `/dev/null`: it is not a file",
+        ),
+        ("Text.\n", Some("pipe.css"), "`pipe`: it is not a file"),
+    ] {
+        fs::write(path("notes.md"), text).unwrap();
+        let mut run = Command::new(env!("CARGO_BIN_EXE_pmd"));
+        run.args(["compile", &path("notes.md"), &path("notes.pmd")]);
+        run.args(style.map(path));
+        // Nobody writes to the pipe, so a program that reads it waits for ever.
+        run.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut run = run.spawn().unwrap();
+        let start = Instant::now();
+        while run.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                run.kill().unwrap();
+                panic!("{text:?} is still being compiled");
+            }
+            sleep(Duration::from_millis(20));
+        }
+        let run = run.wait_with_output().unwrap();
+        assert_eq!(run.status.code(), Some(1), "{}", said(&run));
+        assert!(said(&run).contains(problem), "{}", said(&run));
+        assert!(!dir.join("notes.pmd").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
