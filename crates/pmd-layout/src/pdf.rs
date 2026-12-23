@@ -551,6 +551,11 @@ impl Content {
     /// `space` is the glyph of a space to show after the run, where it
     /// paints nothing: [`FontUse::space_after`].
     fn run(&mut self, run: &TextRun, font: &FontUse, plain: bool, space: Option<u16>) {
+        // Text of no size paints nothing. Its glyphs could not be placed
+        // either: the numbers between them are parts of the size.
+        if run.size == 0 {
+            return;
+        }
         self.text(true);
         self.fill(run.color);
         if self.font != Some((run.face, run.size)) {
@@ -2458,6 +2463,16 @@ mod tests {
             "BT\n1 0 0 1 20 70 Tm\n/Span << /ActualText <FEFF006100620063> >> BDC\n\
              [<0001>] TJ 2 Ts [<0002>] TJ 0 Ts [100<0003>] TJ\nEMC\n"
         );
+    }
+
+    #[test]
+    fn text_of_no_size_is_not_written() {
+        let mut content = Content::new(100_000);
+        let mut word = run("ab", &[(1, 0), (2, 1)]);
+        word.size = 0;
+        content.run(&word, &font(), true, Some(3));
+        content.run(&word, &font(), false, None);
+        assert_eq!(content.out, "");
     }
 
     /// Writes a PNG image of the tests. Gives the dictionaries of the file
