@@ -298,10 +298,10 @@ fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
     let layout = match laid_out {
         Ok(layout) => layout,
         Err(e) => {
-            // The built-in fonts are cut down to Latin text.
+            // The built-in fonts have no Chinese and no Japanese, for example.
             let hint = match (e.code, style) {
                 ("missing-glyph", None) => {
-                    ". The built-in fonts hold Latin text: give a style sheet with a font that has it"
+                    ". The built-in fonts do not have it: give a style sheet with a font that does"
                 }
                 _ => "",
             };

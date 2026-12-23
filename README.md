@@ -54,7 +54,7 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 - **Meta:** the front matter, between two `---` lines at the top, gives the meta entries. With no `title` there, the first heading of level 1 is the title.
 - **Images:** an image named by a path is embedded. An image at a URL is left as a link.
 - **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. So does a link to a place that HTML names, as in `<a name="install"></a>`: the heading that the name is in or above has the id, or else the text there has it, in a `:span`. An id is written in ASCII, so a heading `Für alle` gets `f-r-alle`. A link to another file is left as its text. An address that the text holds as it is, such as `https://example.org`, `www.example.org` or `me@example.org`, is written as a link, as GitHub Flavored Markdown reads it.
-- **Fonts:** the built-in style embeds the faces the text needs of Noto Serif and Noto Sans Mono, cut down to Latin text. A style sheet given as the third argument takes its place, and the font files it names with `url(<path>)` are embedded.
+- **Fonts:** the built-in style embeds the faces the text needs of Noto Serif and Noto Sans Mono, cut down to Latin text. The characters they lack come from whole Noto fonts that the program holds: more Latin letters, Greek, Cyrillic, mathematics, arrows, box drawings, symbols, and emoji in one colour. The file gets a small font with only those it uses. No built-in font has Chinese, Japanese or Korean. A style sheet given as the third argument takes the place of the built-in one, and the font files it names with `url(<path>)` are embedded.
 - **What PMD has no syntax for:** HTML is not valid in a PMD file. It is kept as the text it is, with a backslash before each `<`, apart from comments, which are left out, `<br>`, which is a line break, and an `<a>` that names a place. Math is kept as text too.
 
 What the compiler leaves out or changes is printed as a note with its line. A file that would not be valid PMD, or whose fonts lack a character of its text, is not written, and the error names the line of the Markdown.
@@ -88,6 +88,8 @@ How the parser reads each example of the CommonMark specification, beside a Comm
 MIT. See [`LICENSE`](LICENSE).
 
 One file of the tests is not part of that. [`crates/pmd-compile/tests/commonmark/examples.txt`](crates/pmd-compile/tests/commonmark/examples.txt) holds the Markdown of the examples of the [CommonMark specification](https://spec.commonmark.org/) by John MacFarlane, which is under the [Creative Commons Attribution-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-sa/4.0/), and so is that file.
+
+Nor are the fonts that the compiler embeds, in [`crates/pmd-compile/fonts`](crates/pmd-compile/fonts). They are Noto fonts, under the [SIL Open Font License 1.1](crates/pmd-compile/fonts/OFL.txt).
 
 The parser holds a table of the characters that Unicode 16.0.0 puts in its general categories of punctuation and of symbols, in [`crates/pmd-parser/src/unicode.rs`](crates/pmd-parser/src/unicode.rs). It comes from the Unicode Character Database, © Unicode, Inc., under the [Unicode License v3](https://www.unicode.org/license.txt).
 

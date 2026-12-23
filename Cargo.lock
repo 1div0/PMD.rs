@@ -81,6 +81,7 @@ dependencies = [
 name = "pmd-compile"
 version = "0.1.0"
 dependencies = [
+ "pmd-font",
  "pmd-layout",
  "pmd-parser",
  "pulldown-cmark",

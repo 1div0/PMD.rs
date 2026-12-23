@@ -1,4 +1,14 @@
+Noto Serif and Noto Sans Mono:
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+
+Noto Sans Symbols and Noto Sans Symbols 2:
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+
+Noto Sans Math:
+Copyright 2022 Google LLC. All Rights Reserved.
+
+Noto Emoji:
+Copyright 2013-2026 Google LLC
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

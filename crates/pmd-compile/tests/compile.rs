@@ -672,7 +672,7 @@ fn a_link_finds_a_heading_by_the_name_that_github_gives_it() {
     let markdown = "## F\u{fc}r Entwickler\n\n## F\u{fc}r Entwickler\n\n## The <kbd>Tab</kbd> key\n\n## \u{2699}\u{fe0f} Usage\n\n## loadConfig()\n\n## \u{5b89}\u{88c5}\n\n[a](#f\u{fc}r-entwickler) [b](#f%C3%BCr-entwickler-1) [c](#the-tab-key) [d](#%EF%B8%8F-usage) [e](#loadConfig) [f](#\u{5b89}\u{88c5})";
     let expected = "## F\u{fc}r Entwickler {#f-r-entwickler}\n\n## F\u{fc}r Entwickler {#f-r-entwickler-1}\n\n## The \\<kbd>Tab\\</kbd> key {#the-tab-key}\n\n## \u{2699}\u{fe0f} Usage {#-usage}\n\n## loadConfig() {#loadConfig}\n\n## \u{5b89}\u{88c5} {#place}\n\n[a](#f-r-entwickler) [b](#f-r-entwickler-1) [c](#the-tab-key) [d](#-usage) [e](#loadConfig) [f](#place)";
     let written = |markdown: &str| {
-        // The built-in fonts have not all of these characters.
+        // The built-in fonts have no Chinese.
         let style = "body { font-family: \"Any\"; }";
         let file = compiled_with(markdown, Some(style)).unwrap().text;
         section(&file, "body").to_string()
@@ -781,6 +781,80 @@ fn the_built_in_style_has_the_faces_that_the_text_needs() {
     // An image with the name of a face does not take its place.
     let file = compiled("![x](chart.svg)\n\n![y](dot.png)").text;
     assert_eq!(assets(&file), ["chart", "dot", "serif-regular"]);
+}
+
+#[test]
+fn a_character_that_a_face_lacks_comes_in_a_font_of_its_own() {
+    // The fonts of the file but for those of the faces.
+    let more = |markdown: &str| {
+        let file = compiled(markdown).text;
+        assert_eq!(section(&file, "body"), markdown);
+        assert_eq!(pages(&file), 1, "{markdown:?}");
+        let mut fonts = assets(&file);
+        fonts.retain(|id| {
+            id.ends_with("-extra") || !(id.starts_with("serif") || id == &"mono-regular")
+        });
+        fonts.join(" ")
+    };
+    // A letter is in the whole font of its face.
+    assert_eq!(more("caf\u{e9} \u{2013} 5 \u{20ac}"), "");
+    assert_eq!(more("\u{142} \u{3b1} \u{416}"), "serif-regular-extra");
+    assert_eq!(more("*\u{142}*"), "serif-italic-extra");
+    assert_eq!(more("# \u{142}"), "serif-bold-extra");
+    assert_eq!(more("# *\u{142}*"), "serif-bold-italic-extra");
+    assert_eq!(more("`\u{142} \u{2192} \u{251c}`"), "mono-regular-extra");
+    // What that one lacks is in the others, which are for every face. The
+    // last for the text is the font of code, and for code that of the text.
+    assert_eq!(more("a \u{2192} *b* \u{2208} **c \u{2264} d**"), "math");
+    assert_eq!(more("\u{2714}"), "symbols-2");
+    assert_eq!(more("# \u{2460}"), "symbols");
+    assert_eq!(more("*\u{251c}*"), "mono-regular-extra");
+    assert_eq!(more("`\u{fb01}`"), "serif-regular-extra");
+    // An emoji is one by itself, or because U+FE0F after it says so.
+    assert_eq!(more("\u{2705} **\u{1f680}** `\u{274c}`"), "emoji");
+    assert_eq!(more("\u{2b07}"), "symbols-2");
+    assert_eq!(more("\u{2b07}\u{fe0f}"), "emoji");
+    assert_eq!(
+        more("\u{1f468}\u{200d}\u{1f467} \u{1f1ee}\u{1f1f9} 1\u{fe0f}\u{20e3}"),
+        "emoji"
+    );
+
+    // The style names each family where it is needed, and the font has the
+    // characters of the text and no others.
+    let file = compiled("# \u{142}\n\n*\u{2192}* `\u{2192}` \u{2705}").text;
+    let style = section(&file, "style");
+    let body = "\nbody { font-family: \"Noto Serif\", \"Noto Serif Extra\", \"Noto Sans Math\", \"Noto Emoji\"; ";
+    let code = "\npre, code { font-family: \"Noto Sans Mono\", \"Noto Sans Mono Extra\"; ";
+    assert!(style.contains(body) && style.contains(code), "{style}");
+    let math = style.lines().filter(|line| line.contains("asset:math"));
+    let looks = math.map(|line| line.split_once("font-weight: ").unwrap().1);
+    let expected = [
+        "400; font-style: normal; }",
+        "400; font-style: italic; }",
+        "700; font-style: normal; }",
+    ];
+    assert!(looks.eq(expected), "{style}");
+    assert!(style.contains("\n   Noto Emoji: Copyright "), "{style}");
+    assert!(!style.contains("Noto Sans Symbols"), "{style}");
+    let more = compiled("a \u{2192} b").text.len() - compiled("a - b").text.len();
+    assert!(more < 3_000, "{more} bytes");
+}
+
+#[test]
+fn a_character_that_no_built_in_font_gives_is_for_the_layout_to_refuse() {
+    // Chinese, and what is no text though a font has a glyph for it: a
+    // control character, one that turns the direction, a private one.
+    for (ch, code) in [
+        ('\u{6f22}', "missing-glyph"),
+        ('\u{7f}', "missing-glyph"),
+        ('\u{202e}', "missing-glyph"),
+        ('\u{fe82c}', "unsupported-script"),
+    ] {
+        let file = compiled(&format!("a {ch} b \u{2192} c")).text;
+        assert_eq!(assets(&file), ["serif-regular", "math"], "{ch:?}");
+        let laid_out = pmd_layout::layout(&pmd_parser::parse(&file).unwrap());
+        assert_eq!(laid_out.err().map(|error| error.code), Some(code), "{ch:?}");
+    }
 }
 
 #[test]
@@ -895,16 +969,20 @@ fn line_ends_of_any_kind_are_read() {
 
 #[test]
 fn the_specification_is_compiled_to_pages() {
+    let compiled = |name: &str| {
+        let path = format!("{}/../../spec/{name}", env!("CARGO_MANIFEST_DIR"));
+        compiled(&std::fs::read_to_string(path).unwrap()).text
+    };
     // Its code blocks show section markers.
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/SPEC.md");
-    let markdown = std::fs::read_to_string(path).unwrap();
-    let compiled = compiled(&markdown);
-    assert!(compiled.text.contains("\n```\n%PMD-0.1\n\\%PMD:meta\n"));
-    assert!(pages(&compiled.text) > 5);
-    assert_eq!(
-        section(&compiled.text, "meta"),
-        "title: Portable Markdown (PMD) 0.1"
-    );
+    let spec = compiled("SPEC.md");
+    assert!(spec.contains("\n```\n%PMD-0.1\n\\%PMD:meta\n"));
+    assert!(pages(&spec) > 5);
+    assert_eq!(section(&spec, "meta"), "title: Portable Markdown (PMD) 0.1");
+    // The rules of the layout have a minus sign in their code, which the
+    // face of code lacks.
+    let layout = compiled("LAYOUT.md");
+    assert!(assets(&layout).contains(&"mono-regular-extra"));
+    assert!(pages(&layout) > 5);
 }
 
 /// Markdown made of the pieces that mean something to either format.
@@ -974,6 +1052,11 @@ fn scrambled(seed: &mut u64) -> String {
         "  ",
         "\t",
         "é",
+        "ł",
+        "→",
+        "✅",
+        "❤\u{fe0f}",
+        "漢",
         "\u{a0}",
         "<",
         "^",

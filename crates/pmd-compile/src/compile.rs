@@ -183,8 +183,8 @@ fn media_type(bytes: &[u8]) -> Option<&'static str> {
 /// meta section comes from the front matter, and the title, if the front
 /// matter gives none, from the first heading of level 1. The images that
 /// the Markdown names by a path are embedded. The style section is the
-/// built-in one, with the faces of its fonts that the document needs, or
-/// the one that `sources` gives.
+/// built-in one, with the faces of its fonts that the document needs and
+/// small fonts for the characters they lack, or the one that `sources` gives.
 ///
 /// The file is valid PMD, or there is an error and no file. What the
 /// compiler leaves out or changes is in the notes.

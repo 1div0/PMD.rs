@@ -1,63 +1,119 @@
 //! The style section of a compiled file, and the fonts it names.
 
+use std::collections::BTreeSet;
+
+use pmd_font::{Sfnt, cut};
 use pmd_parser::{Block, BlockKind, Inline};
 
 use crate::compile::{Asset, Assets, Kind, Origin, Sources};
 
-/// A face of the built-in fonts.
-struct Face {
+/// A built-in font file.
+struct Font {
     id: &'static str,
     family: &'static str,
-    weight: u16,
-    style: &'static str,
     file: &'static [u8],
 }
 
-const REGULAR: Face = Face {
-    id: "serif-regular",
-    family: "Noto Serif",
-    weight: 400,
-    style: "normal",
-    file: include_bytes!("../fonts/serif-regular.ttf"),
-};
-const ITALIC: Face = Face {
-    id: "serif-italic",
-    family: "Noto Serif",
-    weight: 400,
-    style: "italic",
-    file: include_bytes!("../fonts/serif-italic.ttf"),
-};
-const BOLD: Face = Face {
-    id: "serif-bold",
-    family: "Noto Serif",
-    weight: 700,
-    style: "normal",
-    file: include_bytes!("../fonts/serif-bold.ttf"),
-};
-const BOLD_ITALIC: Face = Face {
-    id: "serif-bold-italic",
-    family: "Noto Serif",
-    weight: 700,
-    style: "italic",
-    file: include_bytes!("../fonts/serif-bold-italic.ttf"),
-};
-const MONO: Face = Face {
-    id: "mono-regular",
-    family: "Noto Sans Mono",
-    weight: 400,
-    style: "normal",
-    file: include_bytes!("../fonts/mono-regular.ttf"),
-};
+macro_rules! font {
+    ($id:literal, $family:literal, $file:literal) => {
+        Font {
+            id: $id,
+            family: $family,
+            file: include_bytes!(concat!("../fonts/", $file)),
+        }
+    };
+}
 
-const CREDIT: &str = "/* Fonts: Noto Serif and Noto Sans Mono, subsets for Latin text.
-   Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic).
-   Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org */";
+/// The faces that text is set in, by their places in the lists below.
+const REGULAR: usize = 0;
+const ITALIC: usize = 1;
+const BOLD: usize = 2;
+const BOLD_ITALIC: usize = 3;
+const CODE: usize = 4;
 
-const RULES: &str = r##"
-@page { @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; color: #666; } }
+/// The weight and the style of the faces of the text.
+const LOOKS: [(u16, &str); CODE] = [
+    (400, "normal"),
+    (400, "italic"),
+    (700, "normal"),
+    (700, "italic"),
+];
 
-body { font-family: "Noto Serif"; font-size: 10.5pt; line-height: 1.45; }
-h2 { border-bottom: 0.5pt solid #999; padding-bottom: 2pt; }
+/// The font of each face, cut down to Latin text. A file has those that its
+/// text needs, with all of their characters: it can be edited.
+static FACES: [Font; 5] = [
+    font!("serif-regular", "Noto Serif", "serif-regular.ttf"),
+    font!("serif-italic", "Noto Serif", "serif-italic.ttf"),
+    font!("serif-bold", "Noto Serif", "serif-bold.ttf"),
+    font!("serif-bold-italic", "Noto Serif", "serif-bold-italic.ttf"),
+    font!("mono-regular", "Noto Sans Mono", "mono-regular.ttf"),
+];
+
+/// The whole fonts that other characters come from: first that of each face,
+/// and then those for every face. A file has only the characters of them that
+/// it uses.
+static RESERVE: [Font; 9] = [
+    font!(
+        "serif-regular-extra",
+        "Noto Serif Extra",
+        "whole/NotoSerif-Regular.ttf"
+    ),
+    font!(
+        "serif-italic-extra",
+        "Noto Serif Extra",
+        "whole/NotoSerif-Italic.ttf"
+    ),
+    font!(
+        "serif-bold-extra",
+        "Noto Serif Extra",
+        "whole/NotoSerif-Bold.ttf"
+    ),
+    font!(
+        "serif-bold-italic-extra",
+        "Noto Serif Extra",
+        "whole/NotoSerif-BoldItalic.ttf"
+    ),
+    font!(
+        "mono-regular-extra",
+        "Noto Sans Mono Extra",
+        "whole/NotoSansMono-Regular.ttf"
+    ),
+    font!("math", "Noto Sans Math", "whole/NotoSansMath-Regular.ttf"),
+    font!(
+        "symbols-2",
+        "Noto Sans Symbols 2",
+        "whole/NotoSansSymbols2-Regular.ttf"
+    ),
+    font!(
+        "symbols",
+        "Noto Sans Symbols",
+        "whole/NotoSansSymbols-Regular.ttf"
+    ),
+    font!("emoji", "Noto Emoji", "whole/NotoEmoji-Regular.ttf"),
+];
+const MATH: usize = 5;
+const SYMBOLS_2: usize = 6;
+const SYMBOLS: usize = 7;
+const EMOJI: usize = 8;
+
+/// Whose font each of the reserve is, if it is not of the project of the
+/// faces.
+const NOTICES: [(usize, &str); 4] = [
+    (MATH, "Copyright 2022 Google LLC. All Rights Reserved."),
+    (
+        SYMBOLS_2,
+        "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols).",
+    ),
+    (
+        SYMBOLS,
+        "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols).",
+    ),
+    (EMOJI, "Copyright 2013-2026 Google LLC."),
+];
+
+const PAGE_RULE: &str = r##"@page { @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; color: #666; } }"##;
+
+const RULES: &str = r##"h2 { border-bottom: 0.5pt solid #999; padding-bottom: 2pt; }
 blockquote { color: #444; border-inline-start: 2pt solid #bbb; padding-inline-start: 10pt; margin-inline-start: 0; }
 note { border-inline-start: 2pt solid #2e6e5a; padding: 6pt 10pt; background-color: #eef5f2; }
 note.warning, note.caution { border-inline-start: 2pt solid #a4372d; background-color: #f8eeec; }
@@ -66,20 +122,82 @@ a { color: #1a4f8b; }
 th { border-bottom: 0.75pt solid #333; }
 td { border-bottom: 0.5pt solid #ccc; }"##;
 
-/// The code is in the one face of its font, whatever is around it.
-const CODE_RULES: &str = r##"
-pre, code { font-family: "Noto Sans Mono"; font-size: 0.9em; font-weight: 400; font-style: normal; }
-pre { background-color: #f3f3f0; padding: 6pt 8pt; line-height: 1.3; }"##;
+/// The character that asks for the one before it as an emoji.
+const AS_EMOJI: char = '\u{fe0f}';
+
+/// Whether a character is shown as an emoji unless something else is asked
+/// for: the property `Emoji_Presentation` of Unicode up to U+FFFF, and every
+/// picture after it. So are the characters that join emoji or change them.
+fn is_emoji(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{231a}'..='\u{231b}'
+            | '\u{23e9}'..='\u{23ec}'
+            | '\u{23f0}'
+            | '\u{23f3}'
+            | '\u{25fd}'..='\u{25fe}'
+            | '\u{2614}'..='\u{2615}'
+            | '\u{2648}'..='\u{2653}'
+            | '\u{267f}'
+            | '\u{2693}'
+            | '\u{26a1}'
+            | '\u{26aa}'..='\u{26ab}'
+            | '\u{26bd}'..='\u{26be}'
+            | '\u{26c4}'..='\u{26c5}'
+            | '\u{26ce}'
+            | '\u{26d4}'
+            | '\u{26ea}'
+            | '\u{26f2}'..='\u{26f3}'
+            | '\u{26f5}'
+            | '\u{26fa}'
+            | '\u{26fd}'
+            | '\u{2705}'
+            | '\u{270a}'..='\u{270b}'
+            | '\u{2728}'
+            | '\u{274c}'
+            | '\u{274e}'
+            | '\u{2753}'..='\u{2755}'
+            | '\u{2757}'
+            | '\u{2795}'..='\u{2797}'
+            | '\u{27b0}'
+            | '\u{27bf}'
+            | '\u{2b1b}'..='\u{2b1c}'
+            | '\u{2b50}'
+            | '\u{2b55}'
+            | '\u{1f000}'..
+            | '\u{200d}'
+            | '\u{20e3}'
+            | AS_EMOJI
+    )
+}
+
+/// Whether a character stays without a glyph though a font may have one: it
+/// controls something, or turns the direction of the text, or means what its
+/// user wants it to.
+fn is_no_text(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{61c}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{e000}'..='\u{f8ff}'
+                | '\u{f0000}'..
+        )
+}
 
 /// The faces that the text of a document is set in, and those that its lines
 /// are measured by: a line is as high as the face of its block says, though
 /// all of its text is in other faces.
 #[derive(Default)]
 struct Needs {
-    italic: bool,
-    bold: bool,
-    bold_italic: bool,
-    mono: bool,
+    faces: [bool; 5],
+    /// The characters set in each face, but for those of ASCII, which every
+    /// face has.
+    chars: [BTreeSet<char>; 5],
+    /// The characters that are asked for as emoji.
+    emoji: BTreeSet<char>,
 }
 
 impl Needs {
@@ -87,11 +205,11 @@ impl Needs {
         for block in blocks {
             match &block.kind {
                 BlockKind::Heading { content, .. } => {
-                    self.bold |= !content.is_empty();
+                    self.faces[BOLD] |= !content.is_empty();
                     self.inlines(content, true, false);
                 }
                 BlockKind::Paragraph(content) => self.inlines(content, false, false),
-                BlockKind::Code { .. } => self.mono = true,
+                BlockKind::Code { text, .. } => self.text(CODE, text),
                 BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                     self.blocks(children);
                 }
@@ -99,7 +217,7 @@ impl Needs {
                 BlockKind::Table { head, rows, .. } => {
                     for (rows, bold) in [(head, true), (rows, false)] {
                         for cell in rows.iter().flat_map(|row| &row.cells) {
-                            self.bold |= bold && !cell.content.is_empty();
+                            self.faces[BOLD] |= bold && !cell.content.is_empty();
                             self.inlines(&cell.content, bold, false);
                         }
                     }
@@ -110,14 +228,16 @@ impl Needs {
     }
 
     fn inlines(&mut self, inlines: &[Inline], bold: bool, italic: bool) {
+        let face = match (bold, italic) {
+            (false, false) => REGULAR,
+            (false, true) => ITALIC,
+            (true, false) => BOLD,
+            (true, true) => BOLD_ITALIC,
+        };
         for inline in inlines {
             match inline {
-                Inline::Text(_) | Inline::Html(_) => {
-                    self.italic |= italic && !bold;
-                    self.bold |= bold && !italic;
-                    self.bold_italic |= bold && italic;
-                }
-                Inline::Code(_) => self.mono = true,
+                Inline::Text(text) | Inline::Html(text) => self.text(face, text),
+                Inline::Code(text) => self.text(CODE, text),
                 Inline::Emph(content) => self.inlines(content, bold, true),
                 Inline::Strong(content) => self.inlines(content, true, italic),
                 Inline::Strike(content)
@@ -129,44 +249,159 @@ impl Needs {
             }
         }
     }
+
+    fn text(&mut self, face: usize, text: &str) {
+        self.faces[face] = true;
+        if text.is_ascii() {
+            return;
+        }
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if !ch.is_ascii() {
+                self.chars[face].insert(ch);
+                if chars.peek() == Some(&AS_EMOJI) {
+                    self.emoji.insert(ch);
+                }
+            }
+        }
+    }
+
+    /// The font of the reserve that a character comes from which the font of
+    /// the face lacks, if one has it. The last to be asked is the font of code
+    /// for the text, and that of the text for code.
+    fn reserve(&self, face: usize, ch: char) -> Option<usize> {
+        if is_no_text(ch) {
+            return None;
+        }
+        let first = (is_emoji(ch) || self.emoji.contains(&ch)).then_some(EMOJI);
+        let last = if face == CODE { REGULAR } else { CODE };
+        let others = [face, MATH, SYMBOLS_2, SYMBOLS, EMOJI, last];
+        let mut fonts = first.into_iter().chain(others);
+        fonts.find(|font| has(&RESERVE[*font], ch))
+    }
+}
+
+fn has(font: &Font, ch: char) -> bool {
+    Sfnt { data: font.file }.glyph(ch).is_some()
+}
+
+/// What a document takes from a font of the reserve.
+#[derive(Default)]
+struct Taken {
+    chars: BTreeSet<char>,
+    by_text: bool,
+    by_code: bool,
 }
 
 /// The built-in style for `blocks`, whose fonts are added to `assets`: the
-/// faces that the text of the blocks is set in, and no others.
+/// faces that the text of the blocks is set in and no others, and what the
+/// text uses that they lack.
 pub(crate) fn built_in(blocks: &[Block], assets: &mut Assets) -> String {
     let mut needs = Needs::default();
+    needs.faces[REGULAR] = true;
     needs.blocks(blocks);
-    let faces = [
-        (true, REGULAR),
-        (needs.italic, ITALIC),
-        (needs.bold, BOLD),
-        (needs.bold_italic, BOLD_ITALIC),
-        (needs.mono, MONO),
-    ];
-    let mut style = String::from(CREDIT);
-    for (_, face) in faces.into_iter().filter(|(needed, _)| *needed) {
-        let id = assets.id(face.id);
-        let Face {
-            family,
-            weight,
-            style: slant,
-            ..
-        } = face;
-        style.push_str(&format!(
-            "\n@font-face {{ font-family: \"{family}\"; src: url(asset:{id}); font-weight: {weight}; font-style: {slant}; }}"
-        ));
+    let mut taken: [Taken; 9] = Default::default();
+    for (face, chars) in needs.chars.iter().enumerate() {
+        for &ch in chars.iter().filter(|ch| !has(&FACES[face], **ch)) {
+            if let Some(font) = needs.reserve(face, ch) {
+                taken[font].chars.insert(ch);
+                taken[font].by_text |= face != CODE;
+                taken[font].by_code |= face == CODE;
+            }
+        }
+    }
+
+    let mut style = credit(&taken);
+    let mut embed = |font: &Font, file: Vec<u8>, looks: &[(u16, &str)]| {
+        let id = assets.id(font.id);
+        for (weight, slant) in looks {
+            style.push_str(&format!(
+                "\n@font-face {{ font-family: \"{}\"; src: url(asset:{id}); font-weight: {weight}; font-style: {slant}; }}",
+                font.family
+            ));
+        }
         assets.list.push(Asset {
             id,
             media_type: "font/ttf",
-            data: Err(face.file.to_vec()),
+            data: Err(file),
         });
+    };
+    for (face, font) in FACES
+        .iter()
+        .enumerate()
+        .filter(|(face, _)| needs.faces[*face])
+    {
+        // Code is in the one face of its font, whatever is around it.
+        let look = LOOKS.get(face).unwrap_or(&LOOKS[REGULAR]);
+        embed(font, font.file.to_vec(), &[*look]);
     }
-    style.push('\n');
-    style.push_str(RULES);
-    if needs.mono {
-        style.push_str(CODE_RULES);
+    for (index, (font, taken)) in RESERVE.iter().zip(&taken).enumerate() {
+        if taken.chars.is_empty() {
+            continue;
+        }
+        // The first are each for a face. The others are for every face of
+        // the text, in the one weight they have.
+        let looks: Vec<(u16, &str)> = (0..CODE)
+            .filter(|&face| match index {
+                ..CODE => face == index,
+                _ => face == REGULAR || taken.by_text && needs.faces[face],
+            })
+            .map(|face| LOOKS[face])
+            .collect();
+        if let Some(file) = cut(font.file, taken.chars.iter().copied()) {
+            embed(font, file, &looks);
+        }
+    }
+
+    // The families in the order that the characters were looked for.
+    let families = |first: &str, fonts: &[usize], by: fn(&Taken) -> bool| {
+        let mut families = vec![first];
+        for font in fonts.iter().filter(|font| by(&taken[**font])) {
+            if !families.contains(&RESERVE[*font].family) {
+                families.push(RESERVE[*font].family);
+            }
+        }
+        format!("\"{}\"", families.join("\", \""))
+    };
+    let text = [
+        REGULAR,
+        ITALIC,
+        BOLD,
+        BOLD_ITALIC,
+        MATH,
+        SYMBOLS_2,
+        SYMBOLS,
+        EMOJI,
+        CODE,
+    ];
+    let text = families("Noto Serif", &text, |taken| taken.by_text);
+    let code = [CODE, MATH, SYMBOLS_2, SYMBOLS, EMOJI, REGULAR];
+    let code = families("Noto Sans Mono", &code, |taken| taken.by_code);
+    style.push_str(&format!(
+        "\n\n{PAGE_RULE}\n\nbody {{ font-family: {text}; font-size: 10.5pt; line-height: 1.45; }}\n{RULES}"
+    ));
+    if needs.faces[CODE] {
+        style.push_str(&format!(
+            "\npre, code {{ font-family: {code}; font-size: 0.9em; font-weight: 400; font-style: normal; }}\npre {{ background-color: #f3f3f0; padding: 6pt 8pt; line-height: 1.3; }}"
+        ));
     }
     style
+}
+
+/// The comment that says whose the fonts are.
+fn credit(taken: &[Taken; 9]) -> String {
+    let mut credit = "/* Fonts: Noto Serif and Noto Sans Mono, subsets for Latin text".to_string();
+    if taken.iter().any(|taken| !taken.chars.is_empty()) {
+        credit.push_str(", and subsets\n   with the other characters that the text uses");
+    }
+    credit.push_str(".\n   Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic).");
+    for (font, notice) in NOTICES {
+        if !taken[font].chars.is_empty() {
+            credit.push_str(&format!("\n   {}: {notice}", RESERVE[font].family));
+        }
+    }
+    credit.push_str("\n   Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org */");
+    credit
 }
 
 /// A style sheet as the style section holds it: each file it names with
