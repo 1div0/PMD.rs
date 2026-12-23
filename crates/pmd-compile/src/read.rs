@@ -79,6 +79,7 @@ pub(crate) fn read(source: &str) -> Markdown {
         at: 0,
         starts,
         lines: HashMap::new(),
+        footnotes: Footnotes::default(),
         notes: Vec::new(),
         ticked: None,
     };
@@ -221,10 +222,53 @@ struct Reader<'a> {
     starts: Vec<usize>,
     /// The lines of the links and images with each target.
     lines: HashMap<String, VecDeque<usize>>,
+    footnotes: Footnotes,
     notes: Vec<Note>,
     /// The box that the list item being read starts with, once it is met:
     /// whether it is ticked.
     ticked: Option<bool>,
+}
+
+/// The ids of the footnotes.
+#[derive(Default)]
+struct Footnotes {
+    /// By what the Markdown calls the footnote, in lower case, and whether
+    /// its text was read.
+    ids: HashMap<String, (String, bool)>,
+    taken: HashSet<String>,
+    counts: HashMap<String, usize>,
+}
+
+impl Footnotes {
+    fn new_id(&mut self, label: &str) -> String {
+        let name = Some(places::ascii(label)).filter(|name| !name.is_empty());
+        let stem = format!("fn-{}", name.as_deref().unwrap_or("note"));
+        places::unique(&stem, &mut self.taken, &mut self.counts)
+    }
+
+    /// The id of the footnote that a reference calls `label`.
+    fn referred(&mut self, label: &str) -> String {
+        let key = label.to_lowercase();
+        if let Some((id, _)) = self.ids.get(&key) {
+            return id.clone();
+        }
+        let id = self.new_id(label);
+        self.ids.insert(key, (id.clone(), false));
+        id
+    }
+
+    /// The id of the footnote whose text is under `label`, and whether that
+    /// name has a text already.
+    fn defined(&mut self, label: &str) -> (String, bool) {
+        let id = self.referred(label);
+        match self.ids.get_mut(&label.to_lowercase()) {
+            Some((_, again @ false)) => {
+                *again = true;
+                (id, false)
+            }
+            _ => (self.new_id(label), true),
+        }
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -519,6 +563,13 @@ impl<'a> Reader<'a> {
                 }
             }
             Tag::FootnoteDefinition(label) => {
+                let (id, again) = self.footnotes.defined(&label);
+                if again {
+                    let text = format!(
+                        "a second footnote `{label}` is kept, and what refers to it leads to the first"
+                    );
+                    self.note(line, text);
+                }
                 let mut children = self.blocks();
                 self.end();
                 // The note starts with what the text calls it by.
@@ -536,7 +587,7 @@ impl<'a> Reader<'a> {
                 BlockKind::Directive {
                     name: "footnote".to_string(),
                     attrs: Attrs {
-                        id: Some(footnote_id(&label)),
+                        id: Some(id),
                         ..Attrs::default()
                     },
                     children,
@@ -611,7 +662,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 Event::FootnoteReference(label) => {
-                    let target = format!("#{}", footnote_id(&label));
+                    let target = format!("#{}", self.footnotes.referred(&label));
                     self.target(&target, line);
                     out.push(Inline::Link {
                         target,
@@ -795,15 +846,6 @@ fn trailing_attrs(content: &mut [Inline], source: &str) -> Attrs {
         }
         None => none,
     }
-}
-
-/// The id of the footnote that the Markdown calls `label`.
-fn footnote_id(label: &str) -> String {
-    let part = |ch: char| match ch {
-        ch if ch.is_ascii_alphanumeric() || ch == '_' => ch,
-        _ => '-',
-    };
-    format!("fn-{}", label.chars().map(part).collect::<String>())
 }
 
 /// Whether the tag starts a block.

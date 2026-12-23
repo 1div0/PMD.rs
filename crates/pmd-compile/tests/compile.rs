@@ -247,6 +247,39 @@ fn a_footnote_is_a_directive_that_its_reference_links_to() {
     let expected = "Said[\\[1\\]](#fn-1) and done[\\[a b\\]](#fn-a-b).\n\n::: footnote {#fn-1}\n[1] By *whom*.\n\nAnd when.\n:::\n\n::: footnote {#fn-a-b}\n[a b]\n\n- a list\n:::";
     assert_eq!(body(markdown), expected);
     assert_eq!(pages(&compiled(markdown).text), 1);
+
+    // Each has an id of its own, though ASCII has not all of its name. The
+    // case of the letters does not count.
+    let markdown = "a[^\u{e9}] b[^\u{fc}] c[^x y] d[^x-y] e[^Z]\n\n[^\u{fc}]: U\n\n[^\u{e9}]: E\n\n[^x-y]: 2\n\n[^x y]: 1\n\n[^z]: 3\n\n[^Z]: 4";
+    let expected = "a[\\[\u{e9}\\]](#fn-note) b[\\[\u{fc}\\]](#fn-note-2) c[\\[x y\\]](#fn-x-y) d[\\[x-y\\]](#fn-x-y-2) e[\\[Z\\]](#fn-Z)";
+    let written = body(markdown);
+    let (text, footnotes) = written.split_once("\n\n").unwrap();
+    assert_eq!(text, expected);
+    let heads: Vec<&str> = footnotes
+        .lines()
+        .filter(|line| !line.is_empty() && *line != ":::")
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "::: footnote {#fn-note-2}",
+            "[\u{fc}] U",
+            "::: footnote {#fn-note}",
+            "[\u{e9}] E",
+            "::: footnote {#fn-x-y-2}",
+            "[x-y] 2",
+            "::: footnote {#fn-x-y}",
+            "[x y] 1",
+            "::: footnote {#fn-Z}",
+            "[z] 3",
+            "::: footnote {#fn-Z-2}",
+            "[Z] 4",
+        ]
+    );
+    assert_eq!(
+        notes(markdown),
+        ["13: a second footnote `Z` is kept, and what refers to it leads to the first"]
+    );
 }
 
 #[test]

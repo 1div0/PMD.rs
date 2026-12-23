@@ -356,21 +356,27 @@ fn give_ids(places: &mut [Place]) {
         let Some((_, name)) = &place.called else {
             continue;
         };
-        // An id has letters, digits and a few marks of ASCII.
-        let part = |ch: char| if ch.is_ascii_alphanumeric() { ch } else { '-' };
-        let parts: String = name.chars().map(part).collect();
-        let parts: Vec<&str> = parts.split('-').filter(|part| !part.is_empty()).collect();
-        let stem = match parts.is_empty() {
-            true => "place".to_string(),
-            false => parts.join("-"),
-        };
+        let stem = Some(ascii(name)).filter(|stem| !stem.is_empty());
+        let stem = stem.unwrap_or_else(|| "place".to_string());
         place.id = Some(unique(&stem, &mut taken, &mut counts));
     }
 }
 
+/// What an id can hold of a name, letters, digits and underscores of ASCII,
+/// with a hyphen for whatever is between two parts of it.
+pub(crate) fn ascii(name: &str) -> String {
+    let part = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let parts = name.split(|ch| !part(ch)).filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join("-")
+}
+
 /// An id that nothing has: `stem`, or `stem` with a number after it.
 /// `counts` has the last number that was tried after each stem.
-fn unique(stem: &str, taken: &mut HashSet<String>, counts: &mut HashMap<String, usize>) -> String {
+pub(crate) fn unique(
+    stem: &str,
+    taken: &mut HashSet<String>,
+    counts: &mut HashMap<String, usize>,
+) -> String {
     let count = counts.entry(stem.to_string()).or_insert(1);
     let mut id = stem.to_string();
     while !taken.insert(id.clone()) {
