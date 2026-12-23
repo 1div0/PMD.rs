@@ -485,11 +485,83 @@ fn a_link_to_a_heading_gives_the_heading_its_id() {
     let expected = "# Getting started {#getting-started}\n\n## Getting started {#getting-started-1}\n\n## Named {#here}\n\n## Unlinked\n\n[one](#getting-started) [two](#getting-started-1) [three](#here) four five six";
     assert_eq!(body(markdown), expected);
     let expected = [
-        "9: the link to `#nowhere` is left as its text: no heading has that name",
+        "9: the link to `#nowhere` is left as its text: no heading and no `<a>` has that name",
         "9: the link to `other.md` is left as its text: a PMD file has nothing to resolve a relative link against",
-        "9: the link to `#` is left as its text: no heading has that name",
+        "9: the link to `#` is left as its text: no heading and no `<a>` has that name",
     ];
     assert_eq!(notes(markdown), expected);
+}
+
+#[test]
+fn a_link_finds_a_heading_by_the_name_that_github_gives_it() {
+    // Tags and images are not in the name, and a name is found as a URL has
+    // it, or with other letters large. An id is ASCII.
+    let markdown = "## F\u{fc}r Entwickler\n\n## F\u{fc}r Entwickler\n\n## The <kbd>Tab</kbd> key\n\n## \u{2699}\u{fe0f} Usage\n\n## loadConfig()\n\n## \u{5b89}\u{88c5}\n\n[a](#f\u{fc}r-entwickler) [b](#f%C3%BCr-entwickler-1) [c](#the-tab-key) [d](#%EF%B8%8F-usage) [e](#loadConfig) [f](#\u{5b89}\u{88c5})";
+    let expected = "## F\u{fc}r Entwickler {#f-r-entwickler}\n\n## F\u{fc}r Entwickler {#f-r-entwickler-1}\n\n## The \\<kbd>Tab\\</kbd> key {#the-tab-key}\n\n## \u{2699}\u{fe0f} Usage {#-usage}\n\n## loadConfig() {#loadConfig}\n\n## \u{5b89}\u{88c5} {#place}\n\n[a](#f-r-entwickler) [b](#f-r-entwickler-1) [c](#the-tab-key) [d](#-usage) [e](#loadConfig) [f](#place)";
+    let written = |markdown: &str| {
+        // The built-in fonts have not all of these characters.
+        let style = "body { font-family: \"Any\"; }";
+        let file = compiled_with(markdown, Some(style)).unwrap().text;
+        section(&file, "body").to_string()
+    };
+    assert_eq!(written(markdown), expected);
+    // An id that one heading has is no other's.
+    let markdown = "# \u{e9}a\n\n# \u{fc}a\n\n# a\n\n# b {#a-2}\n\n[1](#\u{e9}a) [2](#\u{fc}a) [3](#a) [4](#a-2)";
+    let expected = "# \u{e9}a {#a-3}\n\n# \u{fc}a {#a-4}\n\n# a {#a}\n\n# b {#a-2}\n\n[1](#a-3) [2](#a-4) [3](#a) [4](#a-2)";
+    assert_eq!(body(markdown), expected);
+}
+
+#[test]
+fn a_link_finds_a_place_that_html_names() {
+    // In a heading, and alone above one: the heading has the id, one for all
+    // that call it something.
+    let markdown = "<a name=\"one\"></a>\n# First\n\n<a id='two'>\n\n<a name=2 id=II></a>\n\n## <a name=\"zwei\"></a> Second\n\n### <A NAME=\"three\">Third</A> part\n\n[1](#one) [2](#II) [2](#two) [2](#second) [3](#three)";
+    assert_eq!(
+        body(markdown),
+        "# First {#one}\n\n## Second {#II}\n\n### Third part {#three}\n\n[1](#one) [2](#II) [2](#II) [2](#II) [3](#three)"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "6: the name `2`, which no link points to, is left out",
+            "8: the name `zwei`, which no link points to, is left out"
+        ]
+    );
+    // In a text, in an item and in a cell: at the start of what holds it.
+    let markdown = "See <a name=\"a\" href=\"#a\">#</a> here<a name=b></a>.\n\n- *an <a name=c></a>item*\n\n| x |\n|---|\n| y <a id=d></a>|\n\n[a](#a) [b](#b) [c](#c) [d](#d)";
+    assert_eq!(
+        body(markdown),
+        ":span{#a}See # here.\n\n- :span{#c}*an item*\n\n| x |\n|---|\n| :span{#d}y |\n\n[a](#a) [b](#a) [c](#c) [d](#d)"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    assert_eq!(pages(&compiled(markdown).text), 1);
+    // Above a text it is in the text, and above anything else on its own.
+    let markdown = "<a name=a></a>\n\ntext\n\n<a name=b></a>\n\n- item\n\n> <a name=c></a>\n\n<a name=d></a>\n\n[a](#a) [b](#b) [c](#c) [d](#d)";
+    assert_eq!(
+        body(markdown),
+        ":span{#a}text\n\n:: place {#b}\n\n- item\n\n> :: place {#c}\n\n:span{#d}[a](#a) [b](#b) [c](#c) [d](#d)"
+    );
+    assert_eq!(pages(&compiled(markdown).text), 1);
+    // What is a link as well stays one, and an `<a>` with no name is HTML.
+    let markdown =
+        "<a name=x href=\"to:x\">*X*</a> <a name=y>Y <a href=\"to:z\">Z</a>\n\n[x](#x) [y](#y)";
+    assert_eq!(
+        body(markdown),
+        ":span{#x}[*X*](to:x) Y \\<a href=\"to:z\">Z\\</a>\n\n[x](#x) [y](#x)"
+    );
+    // With no link to it, a name leaves nothing. Of two that are one, the
+    // first is the place.
+    let markdown =
+        "<a name=a></a>\n\n- <a name=b></a>\n\n# A <a name=c></a>\n\n# B <a name=c></a>\n\n[c](#c)";
+    assert_eq!(body(markdown), "-\n\n# A {#c}\n\n# B\n\n[c](#c)");
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: the name `a`, which no link points to, is left out",
+            "3: the name `b`, which no link points to, is left out",
+            "7: the name `c`, which no link points to, is left out"
+        ]
+    );
 }
 
 #[test]
@@ -689,6 +761,10 @@ fn scrambled(seed: &mut u64) -> String {
         "](x.test)",
         "](https://x.test)",
         "](#a)",
+        "](#%C3%A9)",
+        "<a name=a>",
+        "<a id=é href=x:y>",
+        "</a>",
         "[^1]",
         "[^1]: ",
         "!",
@@ -760,7 +836,13 @@ fn any_markdown_is_compiled_or_refused_for_a_reason() {
                 compiled += 1;
             }
             Err(error) => {
-                let known = ["emphasis is nested", "[duplicate-id]", "image `"];
+                let known = [
+                    "emphasis is nested",
+                    // What stood between the two was a tag or a comment.
+                    "touches a word there",
+                    "[duplicate-id]",
+                    "image `",
+                ];
                 let reason = known.iter().any(|known| error.text.contains(known));
                 assert!(
                     reason && error.line.is_some(),

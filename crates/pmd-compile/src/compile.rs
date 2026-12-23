@@ -6,6 +6,7 @@ use std::fmt;
 use pmd_parser::{Block, BlockKind, Inline};
 
 use crate::address::addresses;
+use crate::places::{self, decoded};
 use crate::read::{self, Note};
 use crate::{front, look, tidy, write};
 
@@ -191,7 +192,7 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
     let markdown = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let read::Markdown {
         front,
-        blocks,
+        mut blocks,
         mut notes,
     } = read::read(&markdown);
 
@@ -199,14 +200,10 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
     let mut targets = Targets {
         sources,
         assets: &mut assets,
-        anchors: anchors(&blocks),
-        named: named(&blocks),
+        places: places::settle(&mut blocks, &mut notes),
         notes: &mut notes,
     };
-    let blocks = targets.blocks(blocks)?;
-    let mut anchors = targets.anchors.into_iter();
-    let mut blocks = tidy(blocks);
-    name_headings(&mut blocks, &mut anchors);
+    let mut blocks = tidy(targets.blocks(blocks)?);
 
     let mut meta = match &front {
         Some((line, text)) => front::meta(text, *line, &mut notes),
@@ -379,122 +376,12 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// A heading that a link can point to.
-struct Anchor {
-    /// The id the heading has, or the one it would have on GitHub.
-    id: String,
-    /// The heading has the id already.
-    given: bool,
-    /// A link points to it.
-    used: bool,
-}
-
-/// The headings of the blocks, in the order of [`name_headings`].
-fn anchors(blocks: &[Block]) -> Vec<Anchor> {
-    fn collect(blocks: &[Block], out: &mut Vec<Anchor>, seen: &mut HashMap<String, usize>) {
-        for block in blocks {
-            match &block.kind {
-                BlockKind::Heading { attrs, content, .. } => {
-                    let given = attrs.id.is_some();
-                    let id = attrs.id.clone().unwrap_or_else(|| {
-                        // As GitHub names a heading: its text in lower case,
-                        // with hyphens for spaces and no punctuation, and a
-                        // number after a name that an earlier heading has.
-                        let text = read::plain(content).to_lowercase();
-                        let kept =
-                            |ch: &char| ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_');
-                        let slug: String = text.trim().chars().filter(kept).collect();
-                        let slug = slug.replace(' ', "-");
-                        let count = seen.entry(slug.clone()).or_insert(0);
-                        *count += 1;
-                        match *count {
-                            1 => slug,
-                            count => format!("{slug}-{}", count - 1),
-                        }
-                    });
-                    out.push(Anchor {
-                        id,
-                        given,
-                        used: false,
-                    });
-                }
-                BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
-                    collect(children, out, seen);
-                }
-                BlockKind::List { items, .. } => {
-                    items.iter().for_each(|item| collect(item, out, seen));
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    collect(blocks, &mut out, &mut HashMap::new());
-    // A name that a heading was given is that heading's alone.
-    let given: Vec<String> = out
-        .iter()
-        .filter(|a| a.given)
-        .map(|a| a.id.clone())
-        .collect();
-    for anchor in out.iter_mut().filter(|anchor| !anchor.given) {
-        if given.contains(&anchor.id) || !read::is_name(&anchor.id) {
-            anchor.id.clear();
-        }
-    }
-    out
-}
-
-/// The ids of the directives of the blocks.
-fn named(blocks: &[Block]) -> Vec<String> {
-    let mut out = Vec::new();
-    for block in blocks {
-        match &block.kind {
-            BlockKind::Directive {
-                attrs, children, ..
-            } => {
-                out.extend(attrs.id.clone());
-                out.extend(named(children));
-            }
-            BlockKind::Quote(children) => out.extend(named(children)),
-            BlockKind::List { items, .. } => items.iter().for_each(|item| out.extend(named(item))),
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Gives each heading that a link points to the id the link names.
-fn name_headings(blocks: &mut [Block], anchors: &mut impl Iterator<Item = Anchor>) {
-    for block in blocks {
-        match &mut block.kind {
-            BlockKind::Heading { attrs, .. } => {
-                if let Some(anchor) = anchors.next()
-                    && anchor.used
-                    && !anchor.given
-                {
-                    attrs.id = Some(anchor.id);
-                }
-            }
-            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
-                name_headings(children, anchors);
-            }
-            BlockKind::List { items, .. } => {
-                items
-                    .iter_mut()
-                    .for_each(|item| name_headings(item, anchors));
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Makes the targets of links and images ones that a PMD file can have.
 struct Targets<'a, 'b> {
     sources: &'a Sources<'b>,
     assets: &'a mut Assets,
-    anchors: Vec<Anchor>,
-    /// The ids of the directives, which a link can also point to.
-    named: Vec<String>,
+    /// The id for each target that points to a place of the document.
+    places: HashMap<String, String>,
     notes: &'a mut Vec<Note>,
 }
 
@@ -605,16 +492,8 @@ impl Targets<'_, '_> {
                     content,
                 } => {
                     let content = self.inlines(content, line, cell)?;
-                    let kept = match target.strip_prefix('#') {
-                        Some(id) if self.named.iter().any(|named| named == id) => true,
-                        Some(id) => {
-                            let heading = |anchor: &&mut Anchor| anchor.id == id && !id.is_empty();
-                            let anchor = self.anchors.iter_mut().find(heading);
-                            anchor.map(|anchor| anchor.used = true).is_some()
-                        }
-                        None => has_scheme(&target),
-                    };
-                    if kept {
+                    let place = self.places.get(&target).map(|id| format!("#{id}"));
+                    if let Some(target) = place.or(has_scheme(&target).then(|| target.clone())) {
                         out.push(Inline::Link {
                             target,
                             title,
@@ -623,7 +502,7 @@ impl Targets<'_, '_> {
                         continue;
                     }
                     let why = if target.starts_with('#') {
-                        "no heading has that name"
+                        "no heading and no `<a>` has that name"
                     } else {
                         "a PMD file has nothing to resolve a relative link against"
                     };
@@ -759,28 +638,4 @@ fn has_scheme(target: &str) -> bool {
     target.split_once(':').is_some_and(|(scheme, _)| {
         scheme.starts_with(|ch: char| ch.is_ascii_alphabetic()) && scheme.bytes().all(part)
     })
-}
-
-/// A path as a file system has it: without the `%20` that a URL has for a
-/// space, and likewise for any other byte.
-fn decoded(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = bytes
-            .get(at + 1..at + 3)
-            .and_then(|hex| std::str::from_utf8(hex).ok());
-        match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-            Some(byte) if bytes[at] == b'%' => {
-                out.push(byte);
-                at += 3;
-            }
-            _ => {
-                out.push(bytes[at]);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| path.to_string())
 }

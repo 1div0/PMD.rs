@@ -8,7 +8,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, RefDefs, Tag,
 };
 
-use crate::front;
+use crate::{front, places};
 
 /// Something the compiler did that the author may want to know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,6 +380,10 @@ impl<'a> Reader<'a> {
                 if html.len() < raw.len() {
                     self.note(line, LEFT_OUT);
                 }
+                if let Some(names) = only_names(&html) {
+                    let names = names.into_iter().map(places::named);
+                    return Some(BlockKind::Paragraph(names.collect()));
+                }
                 let mut content = Vec::new();
                 for text in html.lines().filter(|text| !text.trim().is_empty()) {
                     if !content.is_empty() {
@@ -506,6 +510,9 @@ impl<'a> Reader<'a> {
     /// The inlines up to the end of what holds them, or up to a block.
     fn inlines(&mut self) -> Vec<Inline> {
         let mut out = Vec::new();
+        // The `<a>` with a name that is open: where its content starts, and
+        // the target that it is a link to as well.
+        let mut open: Option<(usize, Option<String>)> = None;
         while let Some(event) = self.peek() {
             let line = self.line();
             let event = event.clone();
@@ -529,11 +536,25 @@ impl<'a> Reader<'a> {
                         self.note(line, LEFT_OUT);
                     }
                     let html = kept;
-                    if matches!(tag.to_ascii_lowercase().as_str(), "<br>" | "<br/>") {
+                    let anchor = anchor(&html);
+                    // An `<a>` ends the one before it too.
+                    let end = open.is_some() && tag.eq_ignore_ascii_case("</a>");
+                    if end || anchor.is_some() {
+                        close(&mut out, open.take());
+                    }
+                    if end {
+                        continue;
+                    }
+                    if let Some(Anchor { names, target }) = anchor
+                        && !names.is_empty()
+                    {
+                        out.extend(names.into_iter().map(places::named));
+                        open = (!tag.ends_with("/>")).then_some((out.len(), target));
+                    } else if matches!(tag.to_ascii_lowercase().as_str(), "<br>" | "<br/>") {
                         out.push(Inline::HardBreak);
                     } else if !html.is_empty() {
                         self.note(line, "HTML is kept as the text it is");
-                        out.push(Inline::Text(html));
+                        out.push(Inline::Html(html));
                     }
                 }
                 Event::FootnoteReference(label) => out.push(Inline::Link {
@@ -594,8 +615,88 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
+        close(&mut out, open);
         out
     }
+}
+
+/// Makes a link of the content of an `<a>` with a name, where it is a link
+/// too. `open` is where the content starts, and the target.
+fn close(out: &mut Vec<Inline>, open: Option<(usize, Option<String>)>) {
+    if let Some((start, Some(target))) = open {
+        let content = out.split_off(start);
+        out.push(Inline::Link {
+            target,
+            title: String::new(),
+            content,
+        });
+    }
+}
+
+/// What the start of an `<a>` says.
+struct Anchor {
+    /// Its `name` and its `id`, which name the place it is at.
+    names: Vec<String>,
+    /// Its `href`, unless that is the place itself.
+    target: Option<String>,
+}
+
+/// Reads the start of an `<a>`, which `html` is if it is one.
+fn anchor(html: &str) -> Option<Anchor> {
+    let tag = html.strip_prefix(['<'])?.strip_suffix('>')?;
+    let mut rest = tag.strip_prefix(['a', 'A'])?;
+    if !rest.starts_with(|ch: char| ch.is_whitespace() || ch == '/') && !rest.is_empty() {
+        return None;
+    }
+    let (mut names, mut target) = (Vec::new(), None);
+    loop {
+        rest = rest.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '/');
+        if rest.is_empty() {
+            break;
+        }
+        let end = rest.find(|ch: char| ch.is_whitespace() || matches!(ch, '=' | '/'));
+        let (key, after) = rest.split_at(end.unwrap_or(rest.len()).max(1));
+        rest = after;
+        let Some(value) = after.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|ch| matches!(ch, '"' | '\''));
+        let (value, after) = match quote {
+            Some(quote) => value[1..].split_once(quote).unwrap_or((&value[1..], "")),
+            None => value.split_at(value.find(char::is_whitespace).unwrap_or(value.len())),
+        };
+        rest = after;
+        let value = value.trim().to_string();
+        match key.to_ascii_lowercase().as_str() {
+            _ if value.is_empty() => {}
+            "name" | "id" if !names.contains(&value) => names.push(value),
+            "href" => target = Some(value),
+            _ => {}
+        }
+    }
+    let itself = |target: &String| names.iter().any(|name| target[1..] == *name);
+    let target = target.filter(|target| !(target.starts_with('#') && itself(target)));
+    Some(Anchor { names, target })
+}
+
+/// The names that a block of HTML gives, if it holds nothing but an `<a>`
+/// or several with a name and no text.
+fn only_names(html: &str) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    let mut rest = html.trim();
+    while !rest.is_empty() {
+        let (tag, after) = rest.split_at(rest.find('>')? + 1);
+        if !tag.eq_ignore_ascii_case("</a>") {
+            let anchor = anchor(tag)?;
+            if anchor.names.is_empty() || anchor.target.is_some() {
+                return None;
+            }
+            names.extend(anchor.names);
+        }
+        rest = after.trim_start();
+    }
+    (!names.is_empty()).then_some(names)
 }
 
 /// Takes the attribute block that ends a heading out of its content, by
