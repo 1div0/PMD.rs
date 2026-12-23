@@ -527,6 +527,10 @@ fn push(out: &mut Vec<Inline>, inline: Inline) {
     }
 }
 
+/// The white space that a line has none of at its ends. Any other, as the
+/// space of `&nbsp;`, is a character of the text.
+const SPACES: [char; 2] = [' ', '\t'];
+
 /// Drops the spaces that start a line. `start` says whether the inlines
 /// begin at the start of a line, and is left saying whether what follows
 /// them does.
@@ -535,7 +539,7 @@ fn trim_starts(content: &mut [Inline], start: &mut bool) {
         match inline {
             Inline::Text(text) => {
                 if *start {
-                    *text = text.trim_start().to_string();
+                    *text = text.trim_start_matches(SPACES).to_string();
                 }
                 *start &= text.is_empty();
             }
@@ -560,7 +564,7 @@ fn trim_ends(content: &mut [Inline], end: &mut bool) {
         match inline {
             Inline::Text(text) => {
                 if *end {
-                    text.truncate(text.trim_end().len());
+                    text.truncate(text.trim_end_matches(SPACES).len());
                 }
                 *end &= text.is_empty();
             }

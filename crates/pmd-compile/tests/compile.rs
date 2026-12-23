@@ -302,6 +302,17 @@ fn html_is_text_but_for_comments_and_line_breaks() {
 }
 
 #[test]
+fn a_space_that_does_not_break_is_kept() {
+    // It is a character of the text, at the ends of a line as well.
+    let markdown = "&nbsp;&nbsp;a&nbsp;\n&nbsp;b\n\n&nbsp;\n\n- &nbsp;\n\n| a |\n|---|\n| &nbsp;c |\n\n# &nbsp;d\n\n*&nbsp;e&nbsp;*";
+    assert_eq!(
+        body(markdown).replace('\u{a0}', "~"),
+        "~~a~\n~b\n\n~\n\n- ~\n\n| a |\n|---|\n| ~c |\n\n# ~d\n\n~*e*~"
+    );
+    assert_eq!(pages(&compiled(markdown).text), 1);
+}
+
+#[test]
 fn a_line_break_with_no_place_is_noted() {
     // A cell and a heading are on one line.
     let markdown = "# A<br>b\n\n| c |\n|---|\n| d<br/>*e<BR>f* |\n\ng  \nh\n===";
