@@ -801,6 +801,7 @@ fn plain_text(inlines: &[Inline]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::growth::in_line_with_length;
 
     /// Reads a text of a body that holds no definition.
     fn parse_inlines(src: &str) -> Vec<Inline> {
@@ -1396,8 +1397,6 @@ mod tests {
     fn deep_nests_that_close_are_read_in_linear_time() {
         // Past the deepest nesting that is read, what closes is text. Each
         // of these took a time that grew with the square of its length.
-        let n = 50_000;
-        let started = std::time::Instant::now();
         for (open, close) in [
             ("[", "]"),
             ("[a", "](b:c)"),
@@ -1415,9 +1414,9 @@ mod tests {
             ("*[a", "]*"),
             ("*a ", "]"),
         ] {
-            parse_inlines(&format!("{}{}", open.repeat(n), close.repeat(n)));
+            let nest = |n| format!("{}{}", open.repeat(n), close.repeat(n));
+            in_line_with_length(12_500, nest, parse_inlines);
         }
-        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
@@ -1593,33 +1592,30 @@ mod tests {
 
     #[test]
     fn many_names_are_looked_up_once() {
-        let n = 50_000;
-        let started = std::time::Instant::now();
-        let long = "b".repeat(990);
-        for src in [
-            "[a]".repeat(n),
-            "[b]".repeat(n),
-            "[a][".repeat(n),
-            "[a][b".repeat(n),
-            "[b][a".repeat(n),
-            "[a][]".repeat(n),
-            "[b][a]".repeat(n),
-            "[b][c]".repeat(n),
-            "![a]".repeat(n),
-            "[a\n".repeat(n),
-            "][a".repeat(n),
-            format!("{}{}", "[".repeat(n), "]".repeat(n)),
-            format!("{}{}", "[a".repeat(n), "][a]".repeat(n)),
-            format!("[a][{long}").repeat(n / 100),
-            format!("[{long}][{long}]").repeat(n / 100),
-            format!("[{}]", "a ".repeat(n)),
-            format!("[a][{}]", "a ".repeat(n)),
-            "[a]: b\n".repeat(n),
-            "*[a*]".repeat(n),
-            "[*a][*a]".repeat(n),
-        ] {
-            with("[a]: b\n", &src);
+        let texts: [fn(usize) -> String; 20] = [
+            |n| "[a]".repeat(n),
+            |n| "[b]".repeat(n),
+            |n| "[a][".repeat(n),
+            |n| "[a][b".repeat(n),
+            |n| "[b][a".repeat(n),
+            |n| "[a][]".repeat(n),
+            |n| "[b][a]".repeat(n),
+            |n| "[b][c]".repeat(n),
+            |n| "![a]".repeat(n),
+            |n| "[a\n".repeat(n),
+            |n| "][a".repeat(n),
+            |n| format!("{}{}", "[".repeat(n), "]".repeat(n)),
+            |n| format!("{}{}", "[a".repeat(n), "][a]".repeat(n)),
+            |n| format!("[a][{}", "b".repeat(990)).repeat(n / 100),
+            |n| format!("[{0}][{0}]", "b".repeat(990)).repeat(n / 100),
+            |n| format!("[{}]", "a ".repeat(n)),
+            |n| format!("[a][{}]", "a ".repeat(n)),
+            |n| "[a]: b\n".repeat(n),
+            |n| "*[a*]".repeat(n),
+            |n| "[*a][*a]".repeat(n),
+        ];
+        for make in texts {
+            in_line_with_length(12_500, make, |src| with("[a]: b\n", src));
         }
-        assert!(started.elapsed().as_secs() < 5);
     }
 }

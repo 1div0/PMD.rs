@@ -8,6 +8,9 @@
 mod address;
 mod compile;
 mod front;
+#[cfg(test)]
+#[path = "../../pmd-parser/src/growth.rs"]
+mod growth;
 mod look;
 mod read;
 mod tidy;

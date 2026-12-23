@@ -176,6 +176,7 @@ fn mail(text: &str, sign: usize, floor: usize) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::addresses;
+    use crate::growth::in_line_with_length;
 
     /// The text with each address between `<` and `>`, and its target
     /// after it where the target is not the address.
@@ -328,7 +329,6 @@ mod tests {
 
     #[test]
     fn long_text_is_read_in_a_time_in_line_with_its_length() {
-        let started = std::time::Instant::now();
         for piece in [
             "www._",
             "_a",
@@ -338,9 +338,8 @@ mod tests {
             "https://a.b_",
             "a.a@a.a",
         ] {
-            let text = piece.repeat(200_000 / piece.len());
-            addresses(&text, true);
+            let text = |n| piece.repeat(n / piece.len());
+            in_line_with_length(200_000, text, |text| addresses(text, true));
         }
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

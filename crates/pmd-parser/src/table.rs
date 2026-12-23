@@ -668,6 +668,7 @@ impl Table<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::growth::in_line_with_length;
     use crate::{check, parse};
 
     /// The errors of a document with this body, whose first line is line 4,
@@ -1089,21 +1090,21 @@ mod tests {
 
     #[test]
     fn many_rows_and_formulas_are_checked_in_one_pass() {
-        let started = std::time::Instant::now();
-        let mut body = String::from(
-            "::: table\n:: column {name=a type=number}\n:: column {name=b type=number decimals=2}\n\
-             :: column {type=number decimals=2 is=\"a * b + a / 7 - round(b, 1)\"}\n| a | b | c |\n|--|--|--|\n",
-        );
-        for row in 0..40_000 {
-            if row % 100 == 99 {
-                let formula = "sum(above) + max(above) - min(above)";
-                body.push_str(&format!("| 297 | | | {{for=a is=\"{formula}\"}}\n"));
-            } else {
-                body.push_str("| 3 | 2.25 | 4.88 |\n");
+        let table = |n| {
+            let mut body = String::from(
+                "::: table\n:: column {name=a type=number}\n:: column {name=b type=number decimals=2}\n\
+                 :: column {type=number decimals=2 is=\"a * b + a / 7 - round(b, 1)\"}\n| a | b | c |\n|--|--|--|\n",
+            );
+            for row in 0..n {
+                if row % 100 == 99 {
+                    let formula = "sum(above) + max(above) - min(above)";
+                    body.push_str(&format!("| 297 | | | {{for=a is=\"{formula}\"}}\n"));
+                } else {
+                    body.push_str("| 3 | 2.25 | 4.88 |\n");
+                }
             }
-        }
-        body.push_str(":::");
-        assert_eq!(codes(&body).len(), 0);
-        assert!(started.elapsed().as_secs() < 10);
+            body + ":::"
+        };
+        assert_eq!(in_line_with_length(10_000, table, codes), []);
     }
 }

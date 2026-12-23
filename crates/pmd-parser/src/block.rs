@@ -1206,6 +1206,13 @@ fn parse_table(lines: &[Line<'_>], named: &Definitions) -> BlockKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::growth::in_line_with_length;
+
+    /// How many blocks the body that `make` gives for `n` has. The body has to
+    /// be read in a time in line with its length.
+    fn blocks_of(n: usize, make: impl Fn(usize) -> String) -> usize {
+        in_line_with_length(n, make, |body| parse_body(body, 1).unwrap().0.len())
+    }
 
     fn kinds(src: &str) -> Vec<BlockKind> {
         parse_body(src, 1)
@@ -2578,76 +2585,68 @@ mod tests {
 
     #[test]
     fn many_lines_of_pipes_with_no_delimiter_row_are_read_once() {
-        let started = std::time::Instant::now();
-        let src = "| a |\n".repeat(200_000);
-        assert_eq!(kinds(&src).len(), 1);
-        // Nor does a delimiter row look far for its header rows: it stops
-        // at the first row that has not its number of cells.
-        let src = "| a | b |\n|---|\n".repeat(100_000);
-        assert_eq!(kinds(&src).len(), 1);
-        let src = format!("{}|---|---|\n", "| a |\n".repeat(200_000));
-        assert_eq!(kinds(&src).len(), 1);
-        // The same without the pipes at the ends, and with rows of a table.
-        let src = "a | b\n-|\n".repeat(100_000);
-        assert_eq!(kinds(&src).len(), 1);
-        let src = format!("{}-|-\n", "a\n".repeat(200_000));
-        assert_eq!(kinds(&src).len(), 1);
-        let src = format!("a | b\n-|-\n{}", "c | d | e\nf\n".repeat(100_000));
-        assert_eq!(kinds(&src).len(), 1);
-        assert!(started.elapsed().as_secs() < 5);
+        let bodies: [fn(usize) -> String; 6] = [
+            |n| "| a |\n".repeat(n),
+            // Nor does a delimiter row look far for its header rows: it stops
+            // at the first row that has not its number of cells.
+            |n| "| a | b |\n|---|\n".repeat(n / 2),
+            |n| format!("{}|---|---|\n", "| a |\n".repeat(n)),
+            // The same without the pipes at the ends, and with rows of a table.
+            |n| "a | b\n-|\n".repeat(n / 2),
+            |n| format!("{}-|-\n", "a\n".repeat(n)),
+            |n| format!("a | b\n-|-\n{}", "c | d | e\nf\n".repeat(n / 2)),
+        ];
+        for make in bodies {
+            assert_eq!(blocks_of(50_000, make), 1);
+        }
     }
 
     #[test]
     fn many_lines_of_html_are_read_once() {
-        let started = std::time::Instant::now();
+        let n = 25_000;
         for (line, blocks) in [
             ("<div>\n", 1),
             ("<!--\n", 1),
             ("<![CDATA[\n", 1),
             ("<pre>\n\n", 1),
             ("> <?\n", 1),
-            ("<div>\n\n", 100_000),
-            ("<a>\n\n", 100_000),
+            ("<div>\n\n", n),
+            ("<a>\n\n", n),
             ("a\n<a>\n", 1),
             ("<a b='\n", 1),
             ("</a\n", 1),
             ("- <div>\n", 1),
         ] {
-            assert_eq!(kinds(&line.repeat(100_000)).len(), blocks, "{line}");
+            assert_eq!(blocks_of(n, |n| line.repeat(n)), blocks, "{line}");
         }
         for piece in ["a ", "a=", "a='", "<a ", "<!", "</"] {
-            assert_eq!(kinds(&format!("<{}", piece.repeat(300_000))).len(), 1);
+            assert_eq!(blocks_of(3 * n, |n| format!("<{}", piece.repeat(n))), 1);
         }
-        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
     fn many_lines_deep_in_or_far_in_are_read_once() {
-        let started = std::time::Instant::now();
-        let deep = format!("{}a\n", "   > ".repeat(30)).repeat(20_000);
-        assert_eq!(kinds(&deep).len(), 1);
-        let on = format!("{}a\n{}", "> ".repeat(30), "        b\n".repeat(100_000));
-        assert_eq!(kinds(&on).len(), 1);
-        let steps: String = (0..30)
-            .map(|depth| format!("{}- a\n", "  ".repeat(depth)))
-            .collect();
-        assert_eq!(kinds(&steps.repeat(5_000)).len(), 1);
-        let far = format!("a\n{}b", " ".repeat(1_000_000));
-        assert_eq!(kinds(&far).len(), 1);
-        let code = format!("{}{}b", "    a\n".repeat(100_000), "  \n".repeat(100_000));
-        assert_eq!(kinds(&code).len(), 2);
-        assert!(started.elapsed().as_secs() < 5);
+        let deep = |n| format!("{}a\n", "   > ".repeat(30)).repeat(n);
+        assert_eq!(blocks_of(5_000, deep), 1);
+        let on = |n| format!("{}a\n{}", "> ".repeat(30), "        b\n".repeat(n));
+        assert_eq!(blocks_of(25_000, on), 1);
+        let steps = |n| {
+            let step = |depth| format!("{}- a\n", "  ".repeat(depth));
+            (0..30).map(step).collect::<String>().repeat(n)
+        };
+        assert_eq!(blocks_of(1_250, steps), 1);
+        let far = |n| format!("a\n{}b", " ".repeat(n));
+        assert_eq!(blocks_of(1_000_000, far), 1);
+        let code = |n| format!("{}{}b", "    a\n".repeat(n), "  \n".repeat(n));
+        assert_eq!(blocks_of(25_000, code), 2);
     }
 
     #[test]
     fn many_attribute_blocks_that_fail_do_not_slow_a_row_down() {
-        let started = std::time::Instant::now();
         for piece in ["| {a=\"", "| {.a ", "| {a=\"x\" ", "| {"] {
-            let row = piece.repeat(20_000);
-            let src = format!("| a |\n|---|\n{row}\n");
-            assert_eq!(kinds(&src).len(), 1);
+            let row = |n| format!("| a |\n|---|\n{}\n", piece.repeat(n));
+            assert_eq!(blocks_of(5_000, row), 1);
         }
-        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
@@ -2767,25 +2766,27 @@ mod tests {
 
     #[test]
     fn many_definitions_are_read_once() {
-        let started = std::time::Instant::now();
-        let n = 100_000;
-        let numbered: String = (0..n).map(|i| format!("[a{i}]: b\n\n[a{i}]\n\n")).collect();
-        for (body, blocks) in [
-            ("[a]: b\n".repeat(n), 0),
-            ("[a]: b\n\n".repeat(n), 0),
-            ("[a]: b\n\"c\n".repeat(n), 1),
-            ("[a]: b \"\n".repeat(n), 0),
-            ("[a]: b\n'\n".repeat(n), 0),
-            ("[a]: b (\n".repeat(n), 1),
-            ("[a]:\n".repeat(n), 0),
-            ("[a\n".repeat(n), 1),
-            ("[a]: b\n\n[a]\n\n".repeat(n), n),
-            (numbered, n),
-            (format!("{}\n\n[a]: b", "[a] ".repeat(n)), 1),
-            (format!("[a]: b\n\n{}", "[a][".repeat(n)), 1),
-        ] {
-            assert_eq!(kinds(&body).len(), blocks, "{}", &body[..20]);
+        type Body = fn(usize) -> String;
+        let n = 25_000;
+        let bodies: [(Body, usize); 12] = [
+            (|n| "[a]: b\n".repeat(n), 0),
+            (|n| "[a]: b\n\n".repeat(n), 0),
+            (|n| "[a]: b\n\"c\n".repeat(n), 1),
+            (|n| "[a]: b \"\n".repeat(n), 0),
+            (|n| "[a]: b\n'\n".repeat(n), 0),
+            (|n| "[a]: b (\n".repeat(n), 1),
+            (|n| "[a]:\n".repeat(n), 0),
+            (|n| "[a\n".repeat(n), 1),
+            (|n| "[a]: b\n\n[a]\n\n".repeat(n), n),
+            (
+                |n| (0..n).map(|i| format!("[a{i}]: b\n\n[a{i}]\n\n")).collect(),
+                n,
+            ),
+            (|n| format!("{}\n\n[a]: b", "[a] ".repeat(n)), 1),
+            (|n| format!("[a]: b\n\n{}", "[a][".repeat(n)), 1),
+        ];
+        for (make, blocks) in bodies {
+            assert_eq!(blocks_of(n, make), blocks, "{}", &make(20)[..20]);
         }
-        assert!(started.elapsed().as_secs() < 10);
     }
 }

@@ -21,6 +21,8 @@ mod edit;
 mod entities;
 mod error;
 mod formula;
+#[cfg(test)]
+mod growth;
 mod html;
 mod inline;
 mod json;
