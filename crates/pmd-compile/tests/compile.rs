@@ -282,6 +282,14 @@ fn a_code_block_with_no_closing_line_is_closed_and_noted() {
             "10: a code block with no closing line is closed after line 13"
         ]
     );
+    // White space after the closing line is no part of it, tabs included.
+    // It is in the text of a block that the line does not close.
+    let markdown = "```\na\n```\t\n\nb\n\n> ~~~~\n> ```\t\n> ~~~~ \t\n\nc\n    ```\t\t\nd";
+    assert_eq!(
+        body(markdown),
+        "```\na\n```\n\nb\n\n> ````\n> ```\t\n> ````\n\nc\n\\`\\`\\`\nd"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Reads Markdown as the blocks of a body.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
@@ -66,11 +67,12 @@ pub(crate) fn read(source: &str) -> Markdown {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM;
+    let fenced = with_plain_fences(source);
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
-    let mut parser = Parser::new_ext(source, options).into_offset_iter();
+    let mut parser = Parser::new_ext(&fenced, options).into_offset_iter();
     let events: Vec<_> = parser.by_ref().collect();
-    let left_out = left_out(source, options, &events, parser.reference_definitions());
+    let left_out = left_out(&fenced, options, &events, parser.reference_definitions());
     let mut reader = Reader {
         source,
         events,
@@ -92,6 +94,29 @@ pub(crate) fn read(source: &str) -> Markdown {
         lines: reader.lines,
         notes: reader.notes,
     }
+}
+
+/// The source with a space for each tab that ends a line of nothing but
+/// backticks or tildes, which `pulldown-cmark` does not take for the end of a
+/// code block with a tab after them. Every line and every byte stays where
+/// it is, so that what is read can be looked up in the source.
+fn with_plain_fences(source: &str) -> Cow<'_, str> {
+    let mut out = Cow::Borrowed(source);
+    let mut start = 0;
+    for line in source.split_inclusive('\n') {
+        let end = start + line.trim_end_matches('\n').len();
+        let marks = start + source[start..end].trim_end_matches([' ', '\t']).len();
+        if source[marks..end].contains('\t') {
+            let fence = source[start..marks].trim_start_matches([' ', '\t', '>']);
+            let of = |mark: char| fence.chars().all(|ch| ch == mark);
+            if fence.len() >= 3 && (of('`') || of('~')) {
+                out.to_mut()
+                    .replace_range(marks..end, &" ".repeat(end - marks));
+            }
+        }
+        start += line.len();
+    }
+    out
 }
 
 /// How many definitions of one name are looked for after its first.
@@ -235,11 +260,18 @@ impl<'a> Reader<'a> {
     /// The text of the events up to the end of what was being read.
     fn raw(&mut self) -> String {
         let mut text = String::new();
-        while let Some(event) = self.peek() {
+        while let Some((event, range)) = self.events.get(self.at) {
             match event {
                 Event::End(_) => break,
                 Event::Text(part) | Event::Html(part) | Event::InlineHtml(part) => {
-                    text.push_str(part);
+                    // As the source has it, with its tabs, where the text is
+                    // what the source has.
+                    let whole = range.len() == part.len();
+                    text.push_str(if whole {
+                        &self.source[range.clone()]
+                    } else {
+                        part
+                    });
                 }
                 _ => {}
             }
@@ -528,6 +560,7 @@ impl<'a> Reader<'a> {
         while let Some(event) = self.peek() {
             let line = self.line();
             let event = event.clone();
+            let range = self.events[self.at].1.clone();
             if matches!(event, Event::End(_) | Event::Rule) {
                 break;
             }
@@ -539,6 +572,10 @@ impl<'a> Reader<'a> {
                 Event::Text(text) => out.push(Inline::Text(text.to_string())),
                 Event::Code(text) => out.push(Inline::Code(text.to_string())),
                 Event::SoftBreak => out.push(Inline::SoftBreak),
+                // Tabs break no line, though the parser had spaces for them.
+                Event::HardBreak if self.source[range].contains('\t') => {
+                    out.push(Inline::SoftBreak);
+                }
                 Event::HardBreak => out.push(Inline::HardBreak),
                 Event::TaskListMarker(ticked) => self.ticked = Some(ticked),
                 Event::Html(html) | Event::InlineHtml(html) => {
@@ -829,6 +866,8 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use pmd_parser::{Block, BlockKind};
+
     use super::read;
 
     /// Numbers to pick from, one after another, the same on every run.
@@ -851,7 +890,11 @@ mod tests {
 
     /// What follows the start of a line: lines that open a code block, or
     /// close one, or do neither.
-    const FENCES: [&str; 14] = [
+    const FENCES: [&str; 18] = [
+        "```\t",
+        "``` \t ",
+        "~~~\t\t",
+        "code\t\t",
         "```",
         "```",
         "````",
@@ -868,9 +911,27 @@ mod tests {
         "# heading",
     ];
 
+    /// The text of each code block, but for the blank lines that end it: the
+    /// file of the test has one after the body.
+    fn codes(blocks: &[Block]) -> Vec<&str> {
+        let mut out = Vec::new();
+        for block in blocks {
+            match &block.kind {
+                BlockKind::Code { text, .. } => out.push(text.trim_end_matches('\n')),
+                BlockKind::Quote(children) => out.extend(codes(children)),
+                BlockKind::List { items, .. } => {
+                    out.extend(items.iter().flat_map(|item| codes(item)));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// The note on a code block with no closing line is on the blocks that a
     /// reader of PMD finds open in the same text, and on no other: the lines
-    /// of the notes on made-up Markdown are the lines of its errors.
+    /// of the notes on made-up Markdown are the lines of its errors. The two
+    /// find the same text in every code block.
     #[test]
     fn a_code_block_with_no_closing_line_has_a_note() {
         let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
@@ -903,6 +964,11 @@ mod tests {
                 .collect();
             open += usize::from(!errors.is_empty());
             assert_eq!(notes, errors, "{body:?}");
+            assert_eq!(
+                codes(&read(&body).blocks),
+                codes(&document.body),
+                "{body:?}"
+            );
         }
         // Enough of the bodies have a block left open for this to say something.
         assert!(
