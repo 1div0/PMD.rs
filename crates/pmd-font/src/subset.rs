@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::pdf::{Sfnt, i16_at, u16_at, u32_at};
+use crate::{Sfnt, i16_at, u16_at, u32_at};
 
 /// What a whole font file adds up to, when the number that makes up for the
 /// rest is in its place.
@@ -19,14 +19,14 @@ fn checksum(data: &[u8]) -> u32 {
 }
 
 /// A smaller font file, and six letters that stand for the glyphs it keeps.
-pub(crate) struct Subset {
+pub struct Subset {
     pub bytes: Vec<u8>,
     pub tag: String,
 }
 
 /// Gives `None` for a font whose outlines are not in a `glyf` table, and
 /// for one that cannot be read. Such a font goes in the PDF whole.
-pub(crate) fn subset(data: &[u8], used: impl IntoIterator<Item = u16>) -> Option<Subset> {
+pub fn subset(data: &[u8], used: impl IntoIterator<Item = u16>) -> Option<Subset> {
     let sfnt = Sfnt { data };
     if sfnt.cff() {
         return None;

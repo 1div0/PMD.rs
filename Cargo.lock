@@ -87,10 +87,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pmd-font"
+version = "0.1.0"
+dependencies = [
+ "pmd-parser",
+]
+
+[[package]]
 name = "pmd-layout"
 version = "0.1.0"
 dependencies = [
  "harfrust",
+ "pmd-font",
  "pmd-parser",
  "pmd-style",
  "unicode-linebreak",

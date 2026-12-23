@@ -13,7 +13,6 @@ mod fonts;
 mod images;
 mod margins;
 mod pdf;
-mod subset;
 mod svg;
 mod tags;
 mod text;
