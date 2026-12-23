@@ -299,6 +299,17 @@ fn html_is_text_but_for_comments_and_line_breaks() {
             "5: HTML is kept as the text it is"
         ]
     );
+    // White space that `<pre>` shows is lost in a paragraph.
+    let lost = "HTML is kept as the text it is, but `<pre>` loses its blank lines and the spaces before its lines";
+    let kept = "HTML is kept as the text it is";
+    for (markdown, note) in [
+        ("<pre>\na\n\nb\n</pre>", lost),
+        ("<PRE class=x>\n  a\n</PRE>", lost),
+        ("<pre>\na\nb\n</pre>\n", kept),
+        ("<div>\n  a\n</div>", kept),
+    ] {
+        assert_eq!(notes(markdown), [format!("1: {note}")], "{markdown:?}");
+    }
 }
 
 #[test]

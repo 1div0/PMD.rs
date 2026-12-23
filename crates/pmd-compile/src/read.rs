@@ -496,7 +496,18 @@ impl<'a> Reader<'a> {
                 if content.is_empty() {
                     return None;
                 }
-                self.note(line, "HTML is kept as the text it is");
+                // The lines of a paragraph have no spaces before them, and
+                // between the tags of `<pre>` those are of the text.
+                let start = html.trim_start().get(..4).unwrap_or_default();
+                let mut inner = html.trim().lines().skip(1);
+                let spaced = inner.any(|text| text.is_empty() || text.starts_with([' ', '\t']));
+                let text = match start.eq_ignore_ascii_case("<pre") && spaced {
+                    true => {
+                        "HTML is kept as the text it is, but `<pre>` loses its blank lines and the spaces before its lines"
+                    }
+                    false => "HTML is kept as the text it is",
+                };
+                self.note(line, text);
                 BlockKind::Paragraph(content)
             }
             Tag::List(start) => {
