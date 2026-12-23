@@ -1,6 +1,8 @@
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
-use std::{env, fs};
+use std::process::{self, ExitCode};
 
 use pmd_compile::{Origin, Sources};
 
@@ -131,7 +133,7 @@ fn main() -> ExitCode {
         eprintln!("{path}: the layout section is not checked against the document (warning)");
     }
     let write = |file: &str, text: Vec<u8>| {
-        fs::write(file, text).map_err(|e| {
+        write_file(file, &text).map_err(|e| {
             eprintln!("{file}: {e}");
             ExitCode::from(2)
         })
@@ -224,10 +226,12 @@ fn main() -> ExitCode {
                 eprintln!("{output}: {e}");
                 return ExitCode::from(2);
             }
+            // Pages of a run before can be made again, so they are written over.
             for index in 0..layout.pages.len() {
                 let file = format!("{output}/page-{:03}.svg", index + 1);
-                if let Err(code) = write(&file, layout.page_svg(index).into_bytes()) {
-                    return code;
+                if let Err(e) = fs::write(&file, layout.page_svg(index)) {
+                    eprintln!("{file}: {e}");
+                    return ExitCode::from(2);
                 }
             }
             let source = if painted {
@@ -313,11 +317,55 @@ fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
     for warning in &layout.warnings {
         eprintln!("{output}:{warning} (warning)");
     }
-    if let Err(e) = fs::write(output, &compiled.text) {
+    if let Err(e) = write_file(output, compiled.text.as_bytes()) {
         eprintln!("{output}: {e}");
         return ExitCode::from(2);
     }
     let (pages, bytes) = (layout.pages.len(), compiled.text.len());
     println!("{output}: {pages} pages, {bytes} bytes");
     ExitCode::SUCCESS
+}
+
+/// Writes a file. One that is there already, which may be the one that was
+/// read, is replaced whole or not at all.
+fn write_file(path: &str, bytes: &[u8]) -> io::Result<()> {
+    // Through a link, the file that it leads to is replaced and the link
+    // stays. What is no file, such as a pipe, is written to as it is.
+    match fs::canonicalize(path) {
+        Ok(there) if there.is_file() => replace(&there, bytes)
+            .map_err(|e| io::Error::new(e.kind(), format!("{e}. The file is as it was"))),
+        _ => fs::write(path, bytes),
+    }
+}
+
+/// Puts a file that holds `bytes` in the place of the file `there`. It is
+/// made beside it first, so if the disk is full or the program is stopped,
+/// the old file is still there.
+fn replace(there: &Path, bytes: &[u8]) -> io::Result<()> {
+    // A file that may not be written to may not be replaced.
+    OpenOptions::new().write(true).open(there)?;
+    let beside = there.with_file_name(format!(".pmd-{}.tmp", process::id()));
+    File::create_new(&beside).map_err(|e| {
+        let why = format!("no new file can be made beside it: {e}");
+        io::Error::new(e.kind(), why)
+    })?;
+    let replaced = (|| {
+        // What the old file has besides its text comes along: who may read
+        // it and, on macOS, its tags.
+        fs::copy(there, &beside)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&beside)?;
+        file.write_all(bytes)?;
+        match file.sync_all() {
+            // A disk on a network may not say when it holds the bytes.
+            Err(e) if e.kind() != io::ErrorKind::Unsupported => Err(e),
+            _ => fs::rename(&beside, there),
+        }
+    })();
+    if replaced.is_err() {
+        let _ = fs::remove_file(&beside);
+    }
+    replaced
 }

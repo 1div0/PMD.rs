@@ -278,6 +278,70 @@ fn compile_writes_a_markdown_file_as_a_pmd_file() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Runs the command where no file can be longer than a few kilobytes: a
+/// write that needs more fails partway, as it does on a full disk.
+#[cfg(unix)]
+fn pmd_short_of_room(args: &[&str]) -> Output {
+    let script = "trap '' XFSZ; ulimit -f 8; exec \"$0\" \"$@\"";
+    Command::new("sh")
+        .args(["-c", script, env!("CARGO_BIN_EXE_pmd")])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_that_fails_leaves_the_file_that_was_there() {
+    let dir = scratch("no-room");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (form, notes) = (path("form.pmd"), path("notes.md"));
+    let kept = sample("form.pmd");
+    fs::write(&form, &kept).unwrap();
+    fs::write(&notes, "# Notes\n").unwrap();
+
+    for args in [
+        &["fill", &form, &form, "organisation=Analytical Engines"][..],
+        &["record", &form, &form],
+        &["compile", &notes, &form],
+    ] {
+        let failed = pmd_short_of_room(args);
+        assert_eq!(failed.status.code(), Some(2), "{}", said(&failed));
+        assert!(
+            said(&failed).contains(". The file is as it was"),
+            "{}",
+            said(&failed)
+        );
+        assert_eq!(fs::read_to_string(&form).unwrap(), kept, "{args:?}");
+        // Nothing else is left beside it either.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "{args:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_replaced_keeps_its_permissions_and_the_links_to_it() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = scratch("replaced");
+    let (form, link) = (dir.join("form.pmd"), dir.join("link.pmd"));
+    fs::write(&form, sample("form.pmd")).unwrap();
+    fs::set_permissions(&form, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("form.pmd", &link).unwrap();
+
+    let link = link.to_str().unwrap();
+    let fill = pmd(&["fill", link, link, "organisation=Analytical Engines"]);
+    assert!(fill.status.success(), "{}", said(&fill));
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    let text = fs::read_to_string(&form).unwrap();
+    assert!(text.contains("\norganisation: Analytical Engines\n"));
+    let mode = fs::metadata(&form).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_path_in_a_document_that_leads_to_no_file_is_not_read() {

@@ -44,6 +44,8 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 
 `pdf` and `svg` paint from the layout section if the file has one, and write nothing unless it is the layout of the document: a section that no longer fits, after a change made by hand, would show what the document does not say. `pmd pdf --as-recorded <file> <output>`, and the same for `svg`, paints the section as it is and does not check it. `recalc` and `fill` record the layout again if the file has a layout section, and write nothing if the file they would write is not valid.
 
+`<output>` may be `<file>` itself, or another file that is there already. It is replaced only when the new one is whole: if the disk is full, the old one stays as it was.
+
 ## From Markdown
 
 `pmd compile notes.md notes.pmd` reads CommonMark with pipe tables, struck text, task lists and footnotes, and writes the same document in the stricter syntax of PMD: `#` headings, `*` emphasis, `-` bullets, links with their targets in place, exact indentation.
