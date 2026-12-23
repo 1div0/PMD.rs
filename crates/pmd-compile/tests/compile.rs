@@ -302,6 +302,30 @@ fn html_is_text_but_for_comments_and_line_breaks() {
 }
 
 #[test]
+fn a_line_break_with_no_place_is_noted() {
+    // A cell and a heading are on one line.
+    let markdown = "# A<br>b\n\n| c |\n|---|\n| d<br/>*e<BR>f* |\n\ng  \nh\n===";
+    assert_eq!(
+        body(markdown),
+        "# A b\n\n| c |\n|---|\n| d *e f* |\n\n# g h"
+    );
+    let expected = [
+        "1: a line break in a heading is a space",
+        "5: a line break in a table cell is a space",
+        "7: a line break in a heading is a space",
+    ];
+    assert_eq!(notes(markdown), expected);
+    // On its own it is no text of the page.
+    let markdown = "a\n\n<br>\n\n<br /> <br>\n\n<br>\n<br>\n\nb<br>\n";
+    assert_eq!(body(markdown), "a\n\nb");
+    let left_out = "a line break with no text beside it is left out";
+    assert_eq!(
+        notes(markdown),
+        [3, 5, 7].map(|line| format!("{line}: {left_out}"))
+    );
+}
+
+#[test]
 fn a_code_block_with_no_closing_line_is_closed_and_noted() {
     let markdown = "> ```\n> a\n\nb\n\n```\nc\n```\n\n~~~~ sh\nd\n~~~\n\n";
     assert_eq!(

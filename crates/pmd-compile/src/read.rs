@@ -410,6 +410,14 @@ impl<'a> Reader<'a> {
             Tag::Paragraph => {
                 let content = self.inlines();
                 self.end();
+                let is_break = |inline: &Inline| match inline {
+                    Inline::Text(text) => text.trim_matches([' ', '\t']).is_empty(),
+                    inline => matches!(inline, Inline::SoftBreak | Inline::HardBreak),
+                };
+                if !content.is_empty() && content.iter().all(is_break) {
+                    self.note(line, BREAKS);
+                    return None;
+                }
                 BlockKind::Paragraph(content)
             }
             Tag::Heading { level, .. } => {
@@ -471,6 +479,12 @@ impl<'a> Reader<'a> {
                 if let Some(names) = only_names(&html) {
                     let names = names.into_iter().map(|name| places::named(name, line));
                     return Some(BlockKind::Paragraph(names.collect()));
+                }
+                let tags = html.split_inclusive('>').map(str::trim);
+                let mut tags = tags.filter(|tag| !tag.is_empty()).peekable();
+                if tags.peek().is_some() && tags.all(is_line_break) {
+                    self.note(line, BREAKS);
+                    return None;
                 }
                 let mut content = Vec::new();
                 for text in html.lines().filter(|text| !text.trim().is_empty()) {
@@ -654,7 +668,7 @@ impl<'a> Reader<'a> {
                             self.target(target, line);
                         }
                         open = (!tag.ends_with("/>")).then_some((out.len(), target));
-                    } else if matches!(tag.to_ascii_lowercase().as_str(), "<br>" | "<br/>") {
+                    } else if is_line_break(&html) {
                         out.push(Inline::HardBreak);
                     } else if !html.is_empty() {
                         self.note(line, "HTML is kept as the text it is");
@@ -871,6 +885,15 @@ pub(crate) fn is_name(name: &str) -> bool {
 /// The note on a comment: it is no text of the document, and PMD has no
 /// place for it.
 const LEFT_OUT: &str = "a comment in HTML is left out";
+
+/// The note on `<br>` with no text before it or after it.
+const BREAKS: &str = "a line break with no text beside it is left out";
+
+/// Whether a tag of HTML is `<br>`.
+fn is_line_break(tag: &str) -> bool {
+    let tag: String = tag.chars().filter(|ch| !ch.is_whitespace()).collect();
+    matches!(tag.to_ascii_lowercase().as_str(), "<br>" | "<br/>")
+}
 
 /// HTML without its comments.
 fn without_comments(html: &str) -> String {

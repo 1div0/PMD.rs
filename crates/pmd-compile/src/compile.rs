@@ -400,16 +400,22 @@ struct Targets<'a, 'b> {
 struct At<'a> {
     /// The line of the block or of the table row.
     line: usize,
-    /// Whether they are in a table cell.
+    /// Whether they are in a table cell, which is on one line.
     cell: bool,
+    /// Whether they are in a heading, which is on one line too.
+    heading: bool,
     /// The target of the link that they are in.
     link: Option<&'a str>,
 }
 
 impl At<'_> {
     fn text(line: usize) -> Self {
-        let (cell, link) = (false, None);
-        Self { line, cell, link }
+        Self {
+            line,
+            cell: false,
+            heading: false,
+            link: None,
+        }
     }
 }
 
@@ -431,11 +437,17 @@ impl Targets<'_, '_> {
                     level,
                     attrs,
                     content,
-                } => BlockKind::Heading {
-                    level,
-                    attrs,
-                    content: self.inlines(content, At::text(line))?,
-                },
+                } => {
+                    let at = At {
+                        heading: true,
+                        ..At::text(line)
+                    };
+                    BlockKind::Heading {
+                        level,
+                        attrs,
+                        content: self.inlines(content, at)?,
+                    }
+                }
                 BlockKind::Paragraph(content) => {
                     BlockKind::Paragraph(self.inlines(content, At::text(line))?)
                 }
@@ -585,6 +597,11 @@ impl Targets<'_, '_> {
                             alt,
                         });
                     }
+                }
+                Inline::HardBreak if at.cell || at.heading => {
+                    let holder = if at.cell { "table cell" } else { "heading" };
+                    self.note(at.line, format!("a line break in a {holder} is a space"));
+                    out.push(Inline::HardBreak);
                 }
                 other => out.push(other),
             }
