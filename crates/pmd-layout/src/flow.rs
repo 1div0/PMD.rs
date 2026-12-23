@@ -1759,10 +1759,14 @@ fn fill(rows: &[Row], sets: &[Columns], start: usize, limit: usize, room: Units)
         }
     }
     // The rows up to the next cut that is not forbidden: what a taller
-    // column would take, and what this one takes if nothing fits it.
+    // column would take, and what this one takes if nothing fits it. A row
+    // with a negative margin can end above the one before it, so a column
+    // has room for them all only if it has room for the lowest.
     let (mut reach, mut to) = (used, next);
+    let mut lowest = used;
     loop {
         reach += need(to, reach);
+        lowest = lowest.max(reach);
         to += 1;
         if to == limit || rows[to].cut != Cut::Forbidden {
             break;
@@ -1770,13 +1774,13 @@ fn fill(rows: &[Row], sets: &[Columns], start: usize, limit: usize, room: Units)
     }
     match best {
         Some((end, extent)) => Column {
-            more: Some(reach),
+            more: Some(lowest),
             ..column(end, extent)
         },
         None => Column {
             over: true,
             page: to < limit && rows[to].cut == Cut::Page,
-            more: Some(reach),
+            more: Some(lowest),
             ..column(to, reach)
         },
     }
@@ -1814,16 +1818,19 @@ fn balanced(
     count: usize,
     room: Units,
 ) -> Option<Vec<Column>> {
-    // The tallest column is at least as tall as the rows are on average.
-    let total: Units = rows[range.clone()].iter().map(|row| row.height).sum();
-    let mut height = total.div_euclid(count as Units);
+    // The tallest column is at least as tall as the rows are on average,
+    // less what their negative margins take back.
+    let least = |row: &Row| row.height + row.margin.min(0);
+    let total: Units = rows[range.clone()].iter().map(least).sum();
+    let mut height = total.max(0).div_euclid(count as Units);
     while height <= room {
         let filled = fill_columns(rows, sets, range.clone(), count, height);
         let all = filled.last().is_some_and(|last| last.rows.end == range.end);
         if all && filled.iter().all(|column| !column.over) {
             return Some(filled);
         }
-        // Up to the least height at which a column takes more, nothing changes.
+        // Up to the least height at which a column takes more, which is
+        // above this one, nothing changes.
         height = filled.iter().filter_map(|column| column.more).min()?;
     }
     None
@@ -2221,6 +2228,32 @@ mod tests {
         assert!(sheets[0].overfull);
         assert_eq!((spots[1].top, spots[1].bottom), (0, 500));
         assert_eq!(strips(&rows, &sets, 350)[1], [(2, 3, 0)]);
+    }
+
+    #[test]
+    fn rows_with_negative_margins_are_shared_between_columns() {
+        let in_columns = |rows: &[(Units, Units, Cut)]| {
+            let rows = rows.iter().map(|&(margin, height, cut)| Row {
+                margin,
+                ..row(height, cut)
+            });
+            in_columns(rows.collect(), 0..3, true)
+        };
+        // The second row ends above the end of the first, and may not be cut
+        // from it. A column with room for the two is as tall as the first
+        // alone, and then the third fits under the second.
+        let (rows, sets) = in_columns(&[
+            (0, 300, Cut::Allowed),
+            (-200, 100, Cut::Forbidden),
+            (0, 100, Cut::Allowed),
+        ]);
+        assert_eq!(strips(&rows, &sets, 1000), [vec![(0, 3, 0)]]);
+
+        // Each row lies over most of the one above it. Two of them take 110
+        // and three take 120, so 110 is enough for two columns, though the
+        // rows are 150 for each column if nothing is taken back.
+        let (rows, sets) = in_columns(&[(-90, 100, Cut::Allowed); 3]);
+        assert_eq!(strips(&rows, &sets, 1000), [vec![(0, 2, 0), (2, 3, 1000)]]);
     }
 
     #[test]
