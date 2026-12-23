@@ -431,6 +431,42 @@ fn the_front_matter_is_the_meta_section() {
         ["4: `description: ` is not a meta entry that PMD holds: it is left out"]
     );
 
+    // A value is what YAML says: with what a backslash writes in quotes, and
+    // up to a comment. A list may go on over lines.
+    let markdown = "---\ntitle: \"A \\\"q\\\" \\u00e9\\tb\" # a comment\nauthor: 'It''s'\nkeywords: [\"b, c\", 'd]', e # no\n  , f]\nnote: C# and #1\nurl: https://a.test/#x\nlist: # below\n  - \"x: y\"\n---\ntext";
+    assert_eq!(
+        section(&compiled(markdown).text, "meta"),
+        "title: A \"q\" \u{e9} b\nauthor: It's\nkeyword: b, c\nkeyword: d]\nkeyword: e\nkeyword: f\nnote: C# and\nurl: https://a.test/#x\nlist: x: y"
+    );
+    let comment = "a comment in the front matter is left out";
+    assert_eq!(
+        notes(markdown),
+        [2, 4, 6, 8].map(|line| format!("{line}: {comment}"))
+    );
+    // Quotes and brackets that end before the text does are of the text.
+    let markdown = "---\ntitle: \"A\" and \"B\"\nnote: [draft] of C\n---\ntext";
+    assert_eq!(
+        section(&compiled(markdown).text, "meta"),
+        "title: \"A\" and \"B\"\nnote: [draft] of C"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    // What is not text is left out.
+    let markdown = "---\ntitle: T\nauthor: {name: Ada}\nauthors:\n  - name: Ada\n    email: a\n  - Charles\nkeywords: [a, {b: c}, [d, e]]\n---\ntext";
+    assert_eq!(
+        section(&compiled(markdown).text, "meta"),
+        "title: T\nauthor: Charles\nkeyword: a"
+    );
+    let not_text = |key: &str| format!("a value of `{key}` is not text: it is left out");
+    assert_eq!(
+        notes(markdown),
+        [
+            format!("3: {}", not_text("author")),
+            format!("5: {}", not_text("authors")),
+            "6: this line of the front matter is not `key: value`: it is left out".to_string(),
+            format!("8: {}", not_text("keywords")),
+        ]
+    );
+
     // What PMD would refuse is left out, and said.
     let markdown = "---\ndate: 12 December 2026\ntitle: A\ntitle: B\nnested:\n  key: value\n9lives: no\n---\ntext";
     assert_eq!(section(&compiled(markdown).text, "meta"), "title: A");
@@ -451,7 +487,7 @@ fn only_the_top_of_a_file_is_front_matter() {
     for markdown in [
         "---\ntitle: T\n---\ntext",
         "\n \n---  \ntitle: T\n---\t\ntext",
-        "---\n# what this is\n\"title\": U\ntitle: T\n...\ntext",
+        "---\n# what this is\n\"title\": T\n...\ntext",
         "---\r\ntitle: T\r\n---\r\ntext",
         "---\ntitle: T\n---",
     ] {

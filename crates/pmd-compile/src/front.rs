@@ -68,16 +68,16 @@ fn is_entry(line: &str) -> bool {
 /// gives one entry for each item, and an entry that is there already is not
 /// given again. Text over several lines is one line in its entry, with a
 /// note where that takes a line end away. Anything else that YAML allows is
-/// left out, with a note, and so is an entry that PMD would refuse, such as
-/// a date that is not written `YYYY-MM-DD`.
+/// left out, with a note, and so is a comment, and an entry that PMD would
+/// refuse, such as a date that is not written `YYYY-MM-DD`.
 pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(String, String)> {
     let mut entries: Vec<(String, String)> = Vec::new();
     // The key whose value is the list on the lines under it.
     let mut list: Option<&str> = None;
     // The key whose value is the text on the lines under it.
     let mut under: Option<Under<'_>> = None;
-    for (index, raw) in text.lines().enumerate() {
-        let line = line + 1 + index;
+    let mut lines = text.lines().zip(line + 1..).peekable();
+    while let Some((raw, line)) = lines.next() {
         let entry = raw.trim();
         if let Some(text) = &mut under {
             if entry.is_empty() {
@@ -92,7 +92,11 @@ pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(Strin
             }
             close(&mut entries, under.take(), notes);
         }
-        if entry.is_empty() || entry.starts_with('#') {
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.starts_with('#') {
+            note(notes, line, COMMENT);
             continue;
         }
         let item = entry.strip_prefix("- ").map(str::trim);
@@ -101,12 +105,13 @@ pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(Strin
             .filter(|_| !raw.starts_with([' ', '\t', '-']));
         match (pair, item, list) {
             (Some((key, value)), _, _) => {
-                let (key, value) = (key.trim(), value.trim());
+                let key = key.trim().trim_matches(['"', '\'']);
+                let value = value.trim();
                 list = None;
-                let items = value
-                    .strip_prefix('[')
-                    .and_then(|rest| rest.strip_suffix(']'));
-                if value.is_empty() {
+                if value.is_empty() || value.starts_with('#') {
+                    if !value.is_empty() {
+                        note(notes, line, COMMENT);
+                    }
                     list = Some(key);
                 } else if let Some(kept) = text_mark(value) {
                     under = Some(Under {
@@ -117,28 +122,228 @@ pub(crate) fn meta(text: &str, line: usize, notes: &mut Vec<Note>) -> Vec<(Strin
                         gap: false,
                         lost: false,
                     });
-                } else if let Some(items) = items {
-                    let items = items.split(',').map(str::trim);
-                    items
-                        .filter(|item| !item.is_empty())
-                        .for_each(|item| add(&mut entries, key, unquoted(item), line, notes));
+                } else if value.starts_with('[') {
+                    // The list may go on over the lines under the key.
+                    let (first, comment) = uncommented(value);
+                    let mut whole = first.to_string();
+                    let mut comments = Vec::from_iter(comment.then_some(line));
+                    let mut ahead = lines.clone();
+                    let mut end = bracket(&whole);
+                    while end.is_none()
+                        && let Some((raw, line)) =
+                            ahead.next_if(|(raw, _)| raw.starts_with([' ', '\t', ']']))
+                    {
+                        let (part, comment) = uncommented(raw.trim());
+                        comments.extend(comment.then_some(line));
+                        whole.push(' ');
+                        whole.push_str(part);
+                        if part.contains(']') {
+                            end = bracket(&whole);
+                        }
+                    }
+                    match end {
+                        Some(end) if whole[end..].trim().is_empty() => {
+                            lines = ahead;
+                            for line in comments {
+                                note(notes, line, COMMENT);
+                            }
+                            for item in items(&whole[1..end - 1]) {
+                                give(&mut entries, key, Value::read(item), line, notes);
+                            }
+                        }
+                        // The start of a text that holds brackets.
+                        _ => give(&mut entries, key, plain(value), line, notes),
+                    }
                 } else {
-                    add(&mut entries, key, unquoted(value), line, notes);
+                    give(&mut entries, key, Value::read(value), line, notes);
                 }
             }
-            (None, Some(item), Some(key)) => add(&mut entries, key, unquoted(item), line, notes),
+            (None, Some(item), Some(key)) => {
+                give(&mut entries, key, Value::item(item), line, notes)
+            }
             _ => {
-                list = None;
-                let text = "this line of the front matter is not `key: value`: it is left out";
-                notes.push(Note {
+                // The items of a list go on after what one of them holds.
+                list = list.filter(|_| raw.starts_with([' ', '\t']));
+                note(
+                    notes,
                     line,
-                    text: text.to_string(),
-                });
+                    "this line of the front matter is not `key: value`: it is left out",
+                );
             }
         }
     }
     close(&mut entries, under, notes);
     entries
+}
+
+const COMMENT: &str = "a comment in the front matter is left out";
+
+fn note(notes: &mut Vec<Note>, line: usize, text: &str) {
+    notes.push(Note {
+        line,
+        text: text.to_string(),
+    });
+}
+
+/// A value on one line, as YAML reads it.
+struct Value {
+    /// The text, unless it is something else, as `{a: b}` is.
+    text: Option<String>,
+    /// Whether a comment comes after it.
+    comment: bool,
+}
+
+impl Value {
+    fn read(value: &str) -> Self {
+        if let Some((text, end)) = quoted(value)
+            && ends(&value[end..])
+        {
+            return Self {
+                text: Some(text.trim().to_string()),
+                comment: !value[end..].trim().is_empty(),
+            };
+        }
+        let mut value = plain(value);
+        value.text = value.text.filter(|text| !text.starts_with(['{', '[']));
+        value
+    }
+
+    /// The value of an item: `name: Ada` in it is no text.
+    fn item(value: &str) -> Self {
+        let mut read = Self::read(value);
+        if !value.starts_with(['"', '\'']) {
+            read.text = read
+                .text
+                .filter(|text| !text.contains(": ") && !text.ends_with(':'));
+        }
+        read
+    }
+}
+
+/// Text with no quotes around it, up to a comment: a `#` after a space.
+fn plain(value: &str) -> Value {
+    let comment = value.match_indices('#').map(|(at, _)| at);
+    let comment =
+        { comment }.find(|&at| value[..at].is_empty() || value[..at].ends_with([' ', '\t']));
+    let text = &value[..comment.unwrap_or(value.len())];
+    Value {
+        text: Some(text.trim_end().to_string()),
+        comment: comment.is_some(),
+    }
+}
+
+/// Whether nothing but a comment is left of a line.
+fn ends(rest: &str) -> bool {
+    rest.trim().is_empty() || rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#')
+}
+
+/// The text that a value has between the quotes it starts with, and where
+/// it goes on after them. A line end written `\n` is a space, as an entry is
+/// one line.
+fn quoted(value: &str) -> Option<(String, usize)> {
+    let mut chars = value.char_indices().peekable();
+    let (_, quote) = chars.next().filter(|(_, ch)| matches!(ch, '"' | '\''))?;
+    let mut out = String::new();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            // Between single quotes, two of them are one that is text.
+            '\'' if quote == '\'' && chars.next_if(|(_, ch)| *ch == '\'').is_some() => {
+                out.push('\'')
+            }
+            ch if ch == quote => return Some((out, at + 1)),
+            '\\' if quote == '"' => {
+                let (_, ch) = chars.next()?;
+                let digits = match ch {
+                    'x' => 2,
+                    'u' => 4,
+                    'U' => 8,
+                    _ => 0,
+                };
+                out.push(match ch {
+                    '"' | '\\' | '/' | ' ' => ch,
+                    'n' | 'r' | 't' | 'N' | 'L' | 'P' => ' ',
+                    '_' => '\u{a0}',
+                    'x' | 'u' | 'U' => {
+                        let number: String =
+                            chars.by_ref().take(digits).map(|(_, ch)| ch).collect();
+                        let whole = number.len() == digits;
+                        let number = u32::from_str_radix(&number, 16).ok().filter(|_| whole)?;
+                        char::from_u32(number).filter(|ch| !ch.is_control())?
+                    }
+                    _ => return None,
+                });
+            }
+            ch => out.push(ch),
+        }
+    }
+    None
+}
+
+/// A line of a list without the comment at its end, and whether it has one.
+fn uncommented(line: &str) -> (&str, bool) {
+    match marks(line).find(|(_, ch)| *ch == '#') {
+        Some((at, _)) => (&line[..at], true),
+        None => (line, false),
+    }
+}
+
+/// Where the list in square brackets that a value starts with ends, if it
+/// does.
+fn bracket(value: &str) -> Option<usize> {
+    let mut depth = 0;
+    let end = marks(value).find(|(_, ch)| {
+        match ch {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    });
+    end.map(|(at, _)| at + 1)
+}
+
+/// The items of a list, from the text between its brackets.
+fn items(inside: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (Vec::new(), 0, 0);
+    for (at, ch) in marks(inside) {
+        match ch {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&inside[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&inside[start..]);
+    let items = out.into_iter().map(str::trim);
+    items.filter(|item| !item.is_empty()).collect()
+}
+
+/// The brackets and commas of a list that are not between quotes, and each
+/// `#` that starts a comment. Quotes that are a value's start where it does.
+fn marks(list: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut at = 0;
+    let mut starts = true;
+    std::iter::from_fn(move || {
+        while let Some(ch) = list[at..].chars().next() {
+            let here = at;
+            if starts && let Some((_, end)) = quoted(&list[at..]) {
+                at += end;
+                starts = false;
+                continue;
+            }
+            at += ch.len_utf8();
+            let comment = ch == '#' && (here == 0 || list[..here].ends_with([' ', '\t']));
+            let mark = comment || matches!(ch, '[' | ']' | '{' | '}' | ',');
+            starts = mark || starts && ch.is_whitespace() || ch == ':';
+            if mark {
+                return Some((here, ch));
+            }
+        }
+        None
+    })
 }
 
 /// Text on the lines under its key.
@@ -155,6 +360,26 @@ struct Under<'a> {
     /// Whether one line holds less than the text: a line end that YAML
     /// keeps is a space in it.
     lost: bool,
+}
+
+/// Adds the entry of a value that is text, or a note that it is not.
+fn give(
+    entries: &mut Vec<(String, String)>,
+    key: &str,
+    value: Value,
+    line: usize,
+    notes: &mut Vec<Note>,
+) {
+    if value.comment {
+        note(notes, line, COMMENT);
+    }
+    match value.text {
+        Some(text) => add(entries, key, &text, line, notes),
+        None => {
+            let text = format!("a value of `{key}` is not text: it is left out");
+            note(notes, line, &text);
+        }
+    }
 }
 
 /// Adds an entry, or a note that says why it is left out.
@@ -222,15 +447,6 @@ fn text_mark(value: &str) -> Option<bool> {
     let rest = after[marks.len()..].trim_start();
     let whole = signs + digits == marks.chars().count() && signs <= 1 && digits <= 1;
     (whole && (rest.is_empty() || rest.starts_with('#'))).then_some(kept)
-}
-
-/// A value without the quotes around it.
-fn unquoted(value: &str) -> &str {
-    let inside = |quote: char| {
-        let rest = value.strip_prefix(quote)?.strip_suffix(quote)?;
-        (!rest.contains(quote)).then_some(rest.trim())
-    };
-    inside('"').or_else(|| inside('\'')).unwrap_or(value)
 }
 
 /// Whether a file may have the entry: section 2.1 of `SPEC.md`.
