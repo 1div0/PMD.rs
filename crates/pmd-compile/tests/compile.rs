@@ -403,6 +403,46 @@ fn the_front_matter_is_the_meta_section() {
 }
 
 #[test]
+fn only_the_top_of_a_file_is_front_matter() {
+    let meta = |markdown: &str| section(&compiled(markdown).text, "meta").to_string();
+    // Blank lines may stand before it, spaces after its hyphens, and a line
+    // of three periods ends it too.
+    for markdown in [
+        "---\ntitle: T\n---\ntext",
+        "\n \n---  \ntitle: T\n---\t\ntext",
+        "---\n# what this is\n\"title\": U\ntitle: T\n...\ntext",
+        "---\r\ntitle: T\r\n---\r\ntext",
+        "---\ntitle: T\n---",
+    ] {
+        assert_eq!(meta(markdown), "title: T", "{markdown:?}");
+    }
+    // A pair of rules with text between them is what CommonMark says.
+    let markdown =
+        "---\ntitle: T\n---\nOne.\n\n---\nTwo.\n\n## Three\n\n---\n\n---\nkey: value\n---\n";
+    assert_eq!(meta(markdown), "title: T");
+    assert_eq!(
+        body(markdown),
+        "One.\n\n---\n\nTwo.\n\n## Three\n\n---\n\n---\n\n## key: value"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    // So it is at the top, if it does not start with an entry.
+    for (markdown, expected) in [
+        ("---\n## A\n---\nb", "---\n\n## A\n\n---\n\nb"),
+        ("---\n**Note:** a\n\n---\n", "---\n\n**Note:** a\n\n---"),
+        ("---\n\nkey: a\n\n---\n", "---\n\nkey: a\n\n---"),
+        ("---\nkey: a\n", "---\n\nkey: a"),
+        ("---\n---\nkey: a\n---\n", "---\n\n---\n\n## key: a"),
+        ("----\nkey: a\n---\n", "---\n\n## key: a"),
+        ("text\n\n---\nkey: a\n...\n", "text\n\n---\n\nkey: a\n..."),
+    ] {
+        assert_eq!(body(markdown), expected, "{markdown:?}");
+    }
+    // The lines of what follows are the lines of the file.
+    let markdown = "\n---\ntitle: T\n---\n\n<b>";
+    assert_eq!(notes(markdown), ["6: HTML is kept as the text it is"]);
+}
+
+#[test]
 fn the_title_is_the_first_heading_if_the_front_matter_has_none() {
     let file = compiled("Intro.\n\n# The *first* heading\n\n# The second").text;
     assert_eq!(section(&file, "meta"), "title: The first heading");

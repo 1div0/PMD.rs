@@ -5,6 +5,60 @@ use crate::read::Note;
 /// The keys that a file has at most one entry for.
 const ONCE: [&str; 4] = ["title", "date", "lang", "subject"];
 
+/// The front matter of a Markdown file: the line of the `---` that opens it,
+/// the text between its two lines, and where the Markdown after it starts.
+///
+/// Only blank lines may stand before it. It starts with an entry, as in
+/// `title: Notes`, and ends with `---` or `...`. Any other line of hyphens is
+/// what CommonMark says: a rule, or the line under a heading.
+pub(crate) fn split(source: &str) -> Option<(usize, &str, usize)> {
+    let is = |line: &str, marks: &str| {
+        let after = line.strip_prefix(marks);
+        after.is_some_and(|after| after.trim_matches([' ', '\t', '\n']).is_empty())
+    };
+    let mut at = 0;
+    let mut lines = source
+        .split_inclusive('\n')
+        .enumerate()
+        .map(|(index, line)| {
+            at += line.len();
+            (index + 1, line, at)
+        });
+    let (opens, line, start) = lines.find(|(_, line, _)| !line.trim().is_empty())?;
+    if !is(line, "---") {
+        return None;
+    }
+    let mut first = None;
+    let mut before = start;
+    for (_, line, end) in lines {
+        if is(line, "---") || is(line, "...") {
+            let text = &source[start..before];
+            return first.unwrap_or(false).then_some((opens, text, end));
+        }
+        // A blank line straight after the first is of no front matter.
+        if before == start && line.trim().is_empty() {
+            return None;
+        }
+        if first.is_none() && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+            first = Some(is_entry(line));
+        }
+        before = end;
+    }
+    None
+}
+
+/// Whether a line gives a key, with its value after a colon and a space or
+/// on the lines under it, and is not markup that holds a colon.
+fn is_entry(line: &str) -> bool {
+    let line = line.trim_end();
+    let key = match line.split_once(": ") {
+        Some((key, _)) => key,
+        None => line.strip_suffix(':').unwrap_or_default(),
+    };
+    let starts = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '"' | '\'');
+    key.starts_with(starts)
+}
+
 /// The meta entries that the front matter gives. `line` is the line of the
 /// `---` that opens it.
 ///

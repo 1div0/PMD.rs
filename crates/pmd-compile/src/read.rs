@@ -8,6 +8,8 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, RefDefs, Tag,
 };
 
+use crate::front;
+
 /// Something the compiler did that the author may want to know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
@@ -18,7 +20,8 @@ pub struct Note {
 
 /// What a Markdown file holds.
 pub(crate) struct Markdown {
-    /// The block between two `---` lines at the top of the file, with its line.
+    /// The text between two `---` lines at the top of the file, with the line
+    /// of the first.
     pub front: Option<(usize, String)>,
     /// The `line` of each block is its line in the Markdown file.
     pub blocks: Vec<Block>,
@@ -26,7 +29,7 @@ pub(crate) struct Markdown {
 }
 
 /// Reads CommonMark with pipe tables, text that is struck through, list
-/// items with a box, a metadata block and the quotes that GitHub shows as
+/// items with a box, front matter and the quotes that GitHub shows as
 /// notes. An attribute block that ends a heading is read as PMD reads it.
 ///
 /// A footnote is a `footnote` directive where the Markdown has its text,
@@ -36,6 +39,18 @@ pub(crate) struct Markdown {
 /// math. So is raw HTML, apart from a comment, which is left out, and
 /// `<br>`, which is a hard break.
 pub(crate) fn read(source: &str) -> Markdown {
+    // The lines of the front matter are blank to what reads the rest, which
+    // so has the lines of the file.
+    let front = front::split(source);
+    let rest;
+    let (front, source) = match front {
+        Some((line, text, end)) => {
+            let lines = source[..end].matches('\n').count();
+            rest = "\n".repeat(lines) + &source[end..];
+            (Some((line, text.to_string())), rest.as_str())
+        }
+        None => (None, source),
+    };
     // A box that ends the Markdown is a box only before the end of a line.
     let ended;
     let source = if source.ends_with('\n') {
@@ -46,7 +61,6 @@ pub(crate) fn read(source: &str) -> Markdown {
     };
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM;
@@ -60,7 +74,6 @@ pub(crate) fn read(source: &str) -> Markdown {
         events,
         at: 0,
         starts,
-        front: None,
         notes: Vec::new(),
         ticked: None,
     };
@@ -71,7 +84,7 @@ pub(crate) fn read(source: &str) -> Markdown {
     }
     reader.notes.sort_by_key(|note| note.line);
     Markdown {
-        front: reader.front,
+        front,
         blocks,
         notes: reader.notes,
     }
@@ -177,7 +190,6 @@ struct Reader<'a> {
     at: usize,
     /// Where each line of the source starts.
     starts: Vec<usize>,
-    front: Option<(usize, String)>,
     notes: Vec<Note>,
     /// The box that the list item being read starts with, once it is met:
     /// whether it is ticked.
@@ -481,11 +493,6 @@ impl<'a> Reader<'a> {
                     },
                     children,
                 }
-            }
-            Tag::MetadataBlock(_) => {
-                let text = self.raw();
-                self.front.get_or_insert((line, text));
-                return None;
             }
             // Not asked for, so not given. If it is, its content is kept.
             _ => {
