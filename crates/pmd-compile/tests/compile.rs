@@ -479,6 +479,20 @@ fn the_built_in_style_has_the_faces_that_the_text_needs() {
         faces("# `a` and **`b`** and *`c`*\n\n    d"),
         "serif-regular serif-bold mono-regular"
     );
+    // The lines of a heading and of a header cell are measured by the bold
+    // face, though none of their text is set in it.
+    let all = "serif-regular serif-bold mono-regular";
+    assert_eq!(faces("# `a`"), all);
+    assert_eq!(faces("| `a` | |\n|---|---|\n| b | c |"), all);
+    assert_eq!(
+        faces("- ## *a*"),
+        "serif-regular serif-bold serif-bold-italic"
+    );
+    assert_eq!(
+        faces("> # ![a](chart.svg)"),
+        "chart serif-regular serif-bold"
+    );
+    assert_eq!(faces("#"), "serif-regular");
     // An image with the name of a face does not take its place.
     let file = compiled("![x](chart.svg)\n\n![y](dot.png)").text;
     assert_eq!(assets(&file), ["chart", "dot", "serif-regular"]);

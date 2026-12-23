@@ -71,7 +71,9 @@ const CODE_RULES: &str = r##"
 pre, code { font-family: "Noto Sans Mono"; font-size: 0.9em; font-weight: 400; font-style: normal; }
 pre { background-color: #f3f3f0; padding: 6pt 8pt; line-height: 1.3; }"##;
 
-/// The faces that the text of a document is set in.
+/// The faces that the text of a document is set in, and those that its lines
+/// are measured by: a line is as high as the face of its block says, though
+/// all of its text is in other faces.
 #[derive(Default)]
 struct Needs {
     italic: bool,
@@ -84,7 +86,10 @@ impl Needs {
     fn blocks(&mut self, blocks: &[Block]) {
         for block in blocks {
             match &block.kind {
-                BlockKind::Heading { content, .. } => self.inlines(content, true, false),
+                BlockKind::Heading { content, .. } => {
+                    self.bold |= !content.is_empty();
+                    self.inlines(content, true, false);
+                }
                 BlockKind::Paragraph(content) => self.inlines(content, false, false),
                 BlockKind::Code { .. } => self.mono = true,
                 BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
@@ -93,8 +98,10 @@ impl Needs {
                 BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
                 BlockKind::Table { head, rows, .. } => {
                     for (rows, bold) in [(head, true), (rows, false)] {
-                        let cells = rows.iter().flat_map(|row| &row.cells);
-                        cells.for_each(|cell| self.inlines(&cell.content, bold, false));
+                        for cell in rows.iter().flat_map(|row| &row.cells) {
+                            self.bold |= bold && !cell.content.is_empty();
+                            self.inlines(&cell.content, bold, false);
+                        }
                     }
                 }
                 BlockKind::Rule | BlockKind::Html(_) => {}
