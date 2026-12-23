@@ -1,5 +1,6 @@
 //! Changes to the text of a file that a tool makes for its writer.
 
+use crate::attrs::parse_attrs;
 use crate::check::fixes;
 use crate::container::parse;
 use crate::error::Error;
@@ -42,7 +43,7 @@ pub fn recalculated(src: &str) -> Result<String, Error> {
 
 /// The row `line` of a table with `value` in its cell `column`, counted
 /// from zero. The cells are found as the parser finds them: `\|` is no end
-/// of a cell.
+/// of a cell, and neither is a pipe in the attribute block that ends the row.
 fn with_cell(line: &str, column: usize, value: &str) -> Option<String> {
     let bytes = line.as_bytes();
     let mut start = line.find('|')? + 1;
@@ -73,6 +74,10 @@ fn with_cell(line: &str, column: usize, value: &str) -> Option<String> {
                 cell += 1;
                 start = at + 1;
                 at += 1;
+                // The row ends here, short of the cell that was asked for.
+                if parse_attrs(line[start..].trim_matches([' ', '\t'])).is_some() {
+                    return None;
+                }
             }
             _ => at += 1,
         }
@@ -163,6 +168,30 @@ mod tests {
                 .count(),
             4
         );
+    }
+
+    #[test]
+    fn a_pipe_in_the_attribute_block_of_a_row_ends_no_cell() {
+        let row = r#"| Total | 2 | {for=net is="sum(above)" note="net | gross"}"#;
+        assert_eq!(
+            with_cell(row, 1, "7").unwrap(),
+            r#"| Total | 7 | {for=net is="sum(above)" note="net | gross"}"#
+        );
+        // The row is short: it has no third cell to hold the number.
+        assert_eq!(with_cell(row, 2, "7"), None);
+        assert_eq!(with_cell(&format!("{row}  "), 2, "7"), None);
+        // What is not an attribute block is a cell.
+        assert_eq!(
+            with_cell("| Total | {x | y} |", 1, "7").unwrap(),
+            "| Total |  7 | y} |"
+        );
+
+        // Nothing of such a row is lost, and the checker says what is wrong.
+        let total = r#"| Total |   < |     < | 1576.24 | {for=net is="subtotal + vat"}"#;
+        let short = r#"| Total |   < |     < | {for=net is="subtotal + vat" note="net | gross"}"#;
+        let changed = INVOICE.replace(total, short);
+        assert_eq!(recalculated(&changed).unwrap(), changed);
+        assert_eq!(codes(&changed), ["wrong-value", "bad-table"]);
     }
 
     #[test]
