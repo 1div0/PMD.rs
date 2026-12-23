@@ -1,0 +1,32 @@
+# Runs `just check`, the same check as on one's own machine (see the README),
+# on every push and on every pull request.
+name: Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The tests read the samples of the specification, a submodule.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just@1.58.0,cargo-deny@0.20.2
+          fallback: none
+
+      # The one that rust-toolchain.toml pins.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - run: just check
