@@ -2,21 +2,7 @@
 //! glyphs, and only the outlines of the glyphs in use. Every glyph keeps its
 //! number, so the pages name glyphs as they did before.
 
-use std::collections::BTreeSet;
-
-use crate::{Sfnt, i16_at, u16_at, u32_at};
-
-/// What a whole font file adds up to, when the number that makes up for the
-/// rest is in its place.
-const WHOLE: u32 = 0xB1B0_AFBA;
-
-fn checksum(data: &[u8]) -> u32 {
-    data.chunks(4).fold(0, |sum, chunk| {
-        let mut word = [0u8; 4];
-        word[..chunk.len()].copy_from_slice(chunk);
-        sum.wrapping_add(u32::from_be_bytes(word))
-    })
-}
+use crate::{Outlines, Sfnt, file, u16_at};
 
 /// A smaller font file, and six letters that stand for the glyphs it keeps.
 pub struct Subset {
@@ -31,60 +17,18 @@ pub fn subset(data: &[u8], used: impl IntoIterator<Item = u16>) -> Option<Subset
     if sfnt.cff() {
         return None;
     }
-    let (head, hhea, hmtx) = (
-        sfnt.table(b"head")?,
-        sfnt.table(b"hhea")?,
-        sfnt.table(b"hmtx")?,
-    );
-    let (maxp, loca, glyf) = (
-        sfnt.table(b"maxp")?,
-        sfnt.table(b"loca")?,
-        sfnt.table(b"glyf")?,
-    );
-    let count = usize::from(u16_at(maxp, 4)?);
-    let long = i16_at(head, 50)? != 0;
-    let offset = |glyph: usize| match long {
-        true => u32_at(loca, 4 * glyph).map(|offset| offset as usize),
-        false => u16_at(loca, 2 * glyph).map(|offset| usize::from(offset) * 2),
-    };
-    let outline = |glyph: usize| glyf.get(offset(glyph)?..offset(glyph + 1)?);
-
-    // The glyphs in use, the glyph shown for a missing one, and the glyphs
-    // that these are made of.
-    let mut kept = BTreeSet::new();
-    let mut found: Vec<usize> = used.into_iter().map(usize::from).chain([0]).collect();
-    while let Some(glyph) = found.pop() {
-        if glyph >= count || !kept.insert(glyph) {
-            continue;
-        }
-        let outline = outline(glyph)?;
-        if i16_at(outline, 0).is_none_or(|contours| contours >= 0) {
-            continue;
-        }
-        let mut at = 10;
-        loop {
-            let flags = u16_at(outline, at)?;
-            found.push(usize::from(u16_at(outline, at + 2)?));
-            // The place of the part, then how it is scaled.
-            at += 4 + if flags & 0x01 != 0 { 4 } else { 2 };
-            at += match flags {
-                _ if flags & 0x08 != 0 => 2,
-                _ if flags & 0x40 != 0 => 4,
-                _ if flags & 0x80 != 0 => 8,
-                _ => 0,
-            };
-            if flags & 0x20 == 0 {
-                break;
-            }
-        }
-    }
+    let outlines = Outlines::read(&sfnt)?;
+    let (head, maxp) = (sfnt.table(b"head")?, sfnt.table(b"maxp")?);
+    let (hhea, hmtx) = (sfnt.table(b"hhea")?, sfnt.table(b"hmtx")?);
+    let count = outlines.count;
+    let kept = outlines.with_parts(used.into_iter().map(usize::from))?;
 
     let mut new_glyf = Vec::new();
     let mut new_loca = Vec::with_capacity(4 * (count + 1));
     for glyph in 0..count {
         new_loca.extend((new_glyf.len() as u32).to_be_bytes());
         if kept.contains(&glyph) {
-            new_glyf.extend_from_slice(outline(glyph)?);
+            new_glyf.extend_from_slice(outlines.get(glyph)?);
             new_glyf.resize(new_glyf.len().next_multiple_of(4), 0);
         }
     }
@@ -126,31 +70,6 @@ pub fn subset(data: &[u8], used: impl IntoIterator<Item = u16>) -> Option<Subset
         .into_iter()
         .filter_map(|(tag, table)| Some((tag, table?)))
         .collect();
-    let number = tables.len() as u16;
-    let power = 15 - number.leading_zeros() as u16;
-    let mut bytes = vec![0, 1, 0, 0];
-    for value in [number, 16 << power, power, 16 * number - (16 << power)] {
-        bytes.extend(value.to_be_bytes());
-    }
-    let mut place = 12 + 16 * tables.len();
-    let mut head_place = 0;
-    for (tag, table) in &tables {
-        if *tag == b"head" {
-            head_place = place;
-        }
-        bytes.extend_from_slice(*tag);
-        for value in [checksum(table), place as u32, table.len() as u32] {
-            bytes.extend(value.to_be_bytes());
-        }
-        place += table.len().next_multiple_of(4);
-    }
-    for (_, table) in &tables {
-        bytes.extend_from_slice(table);
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-    }
-    let rest = WHOLE.wrapping_sub(checksum(&bytes));
-    bytes[head_place + 8..head_place + 12].copy_from_slice(&rest.to_be_bytes());
-
     // The same glyphs always give the same letters.
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for glyph in &kept {
@@ -163,12 +82,16 @@ pub fn subset(data: &[u8], used: impl IntoIterator<Item = u16>) -> Option<Subset
         tag.push(char::from(b'A' + (hash % 26) as u8));
         hash /= 26;
     }
-    Some(Subset { bytes, tag })
+    Some(Subset {
+        bytes: file(&tables),
+        tag,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{WHOLE, checksum, i16_at, u32_at};
 
     /// A font of the samples.
     fn font(asset: &str) -> Vec<u8> {
