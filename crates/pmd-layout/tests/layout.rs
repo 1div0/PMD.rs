@@ -2604,6 +2604,31 @@ fn a_comment_whose_passage_is_missing_is_an_error() {
     );
 }
 
+#[test]
+fn text_of_no_size_takes_no_room_and_is_painted_nowhere() {
+    let src = document("# Hidden\n\nSeen.", "h1 { font-size: 0; margin: 0; }");
+    let layout = try_layout(&src).unwrap();
+    let hidden = run(&layout, "Hidden");
+    assert_eq!(hidden.size, 0);
+    assert!(hidden.glyphs.iter().all(|glyph| glyph.x == 0));
+    let alone = lay("Seen.", "");
+    assert_eq!(
+        run(&layout, "Seen.").baseline,
+        run(&alone, "Seen.").baseline
+    );
+    let doc = pmd_parser::parse(&src).unwrap();
+    let pdf = layout.pdf(&doc).unwrap();
+    assert_eq!(find_in(&pdf, " 0 Tf"), None);
+
+    // It is recorded as any other text is.
+    let src = pmd_parser::with_layout(&src, Some(&layout.record())).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+    let painted = pmd_layout::paint(&doc).unwrap();
+    assert_eq!(painted.pages, layout.pages);
+    assert_eq!(painted.pdf(&doc).unwrap(), pdf);
+}
+
 /// Paragraphs of one line each, `from..=to`, named `<prefix><n>`.
 fn numbered(prefix: &str, from: usize, to: usize) -> String {
     let names: Vec<String> = (from..=to).map(|n| format!("{prefix}{n}")).collect();

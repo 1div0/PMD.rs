@@ -279,7 +279,7 @@ impl<'a> Recorded<'a> {
                     let record = (|| {
                         Some(Record::Font {
                             face: count(rest.first()?).filter(|&face| face < faces)?,
-                            size: number(rest.get(1)?).filter(|&size| size > 0)?,
+                            size: number(rest.get(1)?).filter(|&size| size >= 0)?,
                             color: color(rest.get(2)?)?,
                             features: rest[3..]
                                 .iter()
@@ -638,7 +638,7 @@ mod tests {
             "rect 0 0 1 1",
             "text 5 0 word",
             "font 1 1000 000000\ntext 5 0 word",
-            "font 0 0 000000",
+            "font 0 -1 000000",
             "font 0 1000 000000 liga\ntext 5 0 word",
             "font 0 1000 000000 ligature=1",
             "font 0 1000 000000\ntext 5",
@@ -676,6 +676,9 @@ mod tests {
             let error = read(&text).unwrap_err();
             assert_eq!(error.code, "bad-layout", "{record}");
         }
+        // Text may be of no size, as `font-size: 0` makes it.
+        let text = format!("{page}font 0 0 000000\ntext 5 0 word");
+        assert_eq!(read(&text).unwrap().write(), text);
         // The font is forgotten at each page.
         let text = format!("{page}font 0 1000 000000\ntext 5 0 a\npage 10 10 2\ntext 5 0 a");
         assert_eq!(read(&text).unwrap_err().line, 27);
